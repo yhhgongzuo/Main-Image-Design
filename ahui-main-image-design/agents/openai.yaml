@@ -1,0 +1,6 @@
+interface:
+  display_name: "阿辉的电商设计"
+  short_description: "根据本品资料和上传的风格参考图设计主图与详情，按平台尺寸交付"
+  default_prompt: "用 $ahui-main-image-design 根据产品图做一套主图和详情页，确认风格、文案和两张小样后，按平台尺寸交付。"
+policy:
+  allow_implicit_invocation: true

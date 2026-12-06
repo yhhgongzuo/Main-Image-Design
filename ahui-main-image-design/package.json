@@ -1,0 +1,15 @@
+{
+  "name": "ahui-main-image-design",
+  "version": "4.0.0",
+  "private": true,
+  "type": "module",
+  "description": "阿辉的电商设计：主图与商品详情、双套小样、高清制作和平台规格导出",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "verify": "node scripts/verify.mjs"
+  }
+}

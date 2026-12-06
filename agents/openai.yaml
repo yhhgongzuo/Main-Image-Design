@@ -1,6 +1,0 @@
-interface:
-  display_name: "阿辉的主图设计"
-  short_description: "普通聊天补资料，有风格图按图分析，无图单独确认风格，再策划六图与制作小样"
-  default_prompt: "用 $ahui-main-image-design 根据我的产品图制作六张主图，按流程确认风格、方案和小样。高清制作前请让我回复 1 新开六个制作聊天并行出图，或回复 2 在当前聊天逐张制作。"
-policy:
-  allow_implicit_invocation: true
