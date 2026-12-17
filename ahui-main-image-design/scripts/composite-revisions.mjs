@@ -5,8 +5,10 @@ import { normalizeLocale, validateVisibleCopy, requireCopyConfirmation } from '.
 import { userMessage } from './interaction.mjs';
 import { PANEL_EXECUTION_FIELDS } from './creative-direction.mjs';
 
-import { patchPlan, composedPath, checkCopyRegions } from './local-edit.mjs';
-import { noCopyPanels } from './market-profile.mjs';
+import { composedPath, checkCopyRegions } from './local-edit.mjs';
+import { boardScope, boardTask, boardResult, samplePatch } from './board-revision.mjs';
+import { shotRule, shotText } from './creative-direction.mjs';
+import { noCopyPanels, whitePanels } from './market-profile.mjs';
 
 const file = (run, name) => path.join(run, name);
 const exists = (run, name) => fs.existsSync(file(run, name));
@@ -104,8 +106,10 @@ export function claimCompositeRevision(run, request, capability) {
   }
   const inputs = read(file(run, 'inputs.json')), blueprint = read(file(run, 'six-image-blueprint.json'));
   const panels = copyRecords(request.panels || current.panels, locale, noCopyPanels(inputs, blueprint));
-  if (request.style_change === true) need(typeof request.design_guidance === 'string' && request.design_guidance.trim(), 'Style change requires complete replacement style guidance');
-  const styleOverride = request.style_change === true ? request.design_guidance : current.style_override;
+  const regions = boardScope(request, current.result);
+  const changeStyle = !regions.length && request.style_change === true;
+  if (changeStyle) need(typeof request.design_guidance === 'string' && request.design_guidance.trim(), 'Style change requires complete replacement style guidance');
+  const styleOverride = changeStyle ? request.design_guidance : current.style_override;
   const panel_sources = request.panel_sources
     ? request.panel_sources.map((p, i) => ({ ...current.panel_sources[i], ...p }))
     : current.panel_sources;
@@ -116,11 +120,11 @@ export function claimCompositeRevision(run, request, capability) {
     need([...p.source_ids, ...p.angle_evidence.source_ids].every(id => selected.some(s => s.id === id)), 'Revised angle needs selected original product evidence; replan unsupported views');
     for (const key of PANEL_EXECUTION_FIELDS) need(typeof p[key] === 'string' && p[key].trim(), `Revised panel ${p.index} needs ${key}`);
     if (p.repair_note !== current.panel_sources[i].repair_note) {
-      need(typeof p.repair_note === 'string' && request.regions?.some(region => region.panel === p.index),
+      need(typeof p.repair_note === 'string' && (!regions.length || regions.some(region => region.panel === p.index)),
         'Update the HD repair note only for a panel edited in this revision.');
     }
   });
-  const designGuidance = request.design_guidance || current.design_guidance;
+  const designGuidance = regions.length ? current.design_guidance : request.design_guidance || current.design_guidance;
   const styleSources = (request.style_images || []).map((source, i) => {
     need(request.style_change === true && typeof source === 'string' && path.isAbsolute(source), 'Late style references require a style change and absolute paths');
     const meta = imageIO({ action: 'inspect', files: [source] })[0];
@@ -131,15 +135,48 @@ export function claimCompositeRevision(run, request, capability) {
     return { path: destination, original_path: source, ...meta };
   });
   const changedPanels = panels.filter((p,i) => JSON.stringify(p) !== JSON.stringify(current.panels[i]));
-  need(changedPanels.every(p => request.regions?.some(region => region.panel === p.index)), 'Provide a local region for each changed copy panel.');
-  for (const panel of changedPanels) checkCopyRegions(current.panels[panel.index-1], panel, request.regions.filter(r => r.panel === panel.index));
-  const local_edit = patchPlan(run, {base:current.result.image_path, regions:request.regions, capability,
-    guidance:designGuidance, original, request:request.user_request});
-  const claim = {revision:current.latest_revision + 1, task_role:'composite', base_revision:current.revision,
-    base_sha256:current.result.sha256, user_request:request.user_request, panels, locale, panel_sources,
-    design_guidance:designGuidance, style_override:styleOverride, style_sources:styleSources, style_change:request.style_change === true,
+  if (regions.length) {
+    for (const panel of changedPanels) {
+      const areas = regions.filter(r=>r.panel===panel.index);
+      need(areas.length, 'Provide a local region for each changed copy panel.');
+      checkCopyRegions(current.panels[panel.index-1], panel, areas);
+    }
+  }
+  let task;
+  if (regions.length) {
+    task = samplePatch(run,current.result,regions,capability,original,request);
+  } else {
+    const ids = [...new Set(panel_sources.flatMap(p=>[...p.angle_evidence.source_ids,...p.source_ids]))];
+    const photos = ids.map(id=>{
+      const pos=selected.findIndex(s=>s.id===id);
+      need(pos>=0,'小样只能引用已确认的本品图');
+      return original.tool_arguments.referenced_image_paths[pos];
+    });
+    const style = read(file(run,'style-analysis.json'));
+    const product = read(file(run,'product-understanding.json'));
+    const prompt = [
+      '一次生成一张2:3竖向主图合集，2列3行六个等分正方形，从左到右从上到下，紧密无外框留缝，不跨格。'+inputs.platform+' '+locale,
+      '本品图顺序 '+ids.join('、')+'。商品约束 '+JSON.stringify(product.identity_lock),
+      '白底纯商品格 '+JSON.stringify(whitePanels(inputs,blueprint))+'，完整保留商品，无营销字和装饰。只渲染各格指定文案，实物印字按证据保留。',
+      '整套风格 '+(styleOverride || [style.creative_summary,...style.transferable,...style.set_rules].join('。')),
+      designGuidance!==styleOverride ? designGuidance : '', shotRule,
+      inputs.deliverable==='suite' ? '按原上传位安全区保留主体和文字，格内目标尺寸顺序 '+JSON.stringify(read(file(run,'design-approval.json')).detail.profile.listing.map(s=>[s.width,s.height])) : '',
+      ...panels.map((copy,i)=>{
+        const p=blueprint.panels[i], source=panel_sources[i];
+        return JSON.stringify({编号:i+1,任务:p.purpose,镜头:shotText({...p,...source}),本品图:source.source_ids,
+          边界:source.angle_evidence.limits,画面:[source.presentation,source.composition,source.scene_physics,source.repair_note],
+          摄影:styleOverride ? undefined : source.lighting_materials,排版:styleOverride ? undefined : p.typography,
+          上图文字:[copy.title,copy.subtitle,...copy.extra_copy].filter(Boolean)});
+      }),
+      styleOverride ? '新风格覆盖冲突的旧背景、构图和排版，按新风格统筹画面。' : ''
+    ].filter(Boolean).join('\n');
+    task = { ...boardTask(current.result,capability,photos,prompt,request), canvas_ratio:'2:3' };
+  }
+  const claim = {revision:current.latest_revision + 1, base_revision:current.revision,
+    user_request:request.user_request, panels, locale, panel_sources,
+    design_guidance:designGuidance, style_override:styleOverride, style_sources:styleSources, style_change:changeStyle,
     variant_id:request.variant_id || null, variant_ids:request.variant_ids || null, fact_review:request.fact_review || null,
-    tool:capability.tool, capability, local_edit, status:'awaiting_region_edits'};
+    ...task, sync_suite: inputs.deliverable === 'suite' && request.sync_suite === true };
   write(file(run, key(claim.revision, 'claim')), claim);
   return claim;
 }
@@ -149,8 +186,13 @@ export function saveCompositeRevision(run, revision, imagePath, evidence) {
   const claim = read(file(run, key(revision, 'claim')));
   need(!fs.readdirSync(run).some(n => /^composite-\d+-claim\.json$/.test(n) && Number(n.split('-')[1]) > revision), 'A newer composite edit exists');
   const info = imageIO({ action: 'inspect', files: [imagePath] })[0];
+  need(!exists(run,'hd-crops.json') && !exists(run,key(revision,'failure')), '修订已关闭');
+  if (claim.regions) {
+    need(info.width*3===info.height*2 && info.width%2===0, '须交回完整2:3六宫格，禁止拆格补图');
+    imagePath = boardResult(run,claim,imagePath,'main-r'+revision);
+  }
   if (claim.local_edit) need(path.resolve(imagePath) === composedPath(claim.local_edit), 'Assemble the local edits with patch-finish.');
-  need(!imageIO({ action: 'inspect', files: claim.local_edit ? [claim.local_edit.base] : claim.tool_arguments.referenced_image_paths }).some(p => p.pixel_sha256 === info.pixel_sha256), 'Reference is not generated output');
+  if (!claim.regions) need(!imageIO({ action: 'inspect', files: claim.local_edit ? [claim.local_edit.base] : claim.tool_arguments.referenced_image_paths }).some(p => p.pixel_sha256 === info.pixel_sha256), 'Reference is not generated output');
   if (exists(run, key(revision, 'result'))) {
     const old = read(file(run, key(revision, 'result')));
     need(old.original_sha256 === info.sha256, 'Different revision result already saved');
@@ -160,8 +202,8 @@ export function saveCompositeRevision(run, revision, imagePath, evidence) {
   const destination = path.join(path.dirname(base.image_path), `composite-preview-r${revision}.png`);
   if (!fs.existsSync(destination)) imageIO({ action: 'save_png', source: imagePath, destination });
   const saved = imageIO({ action: 'inspect', files: [destination] })[0];
-  need(saved.pixel_sha256 === info.pixel_sha256, 'Saved revision differs from tool result');
-  const result = { revision, image_path: destination, ...saved, original_sha256: info.sha256, tool: claim.tool, host: claim.capability?.host || 'codex', model: claim.capability?.selection?.model || null, host_evidence: evidence, status: 'generated_awaiting_user_review' };
+  need(saved.pixel_sha256 === imageIO({action:'inspect',files:[imagePath]})[0].pixel_sha256, 'Saved revision differs from tool result');
+  const result = { revision, ...(claim.sync_suite ? {suite_request:claim.user_request.message_id} : {}), image_path: destination, ...saved, original_sha256: info.sha256, tool: claim.tool, host: claim.capability?.host || 'codex', model: claim.capability?.selection?.model || null, host_evidence: evidence, status: 'generated_awaiting_user_review' };
   write(file(run, key(revision, 'result')), result);
   return result;
 }

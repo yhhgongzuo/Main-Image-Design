@@ -8,7 +8,10 @@ import { userMessage } from './interaction.mjs';
 import { isDomestic } from './market-profile.mjs';
 import { planDetailLayout, productionPrompt, readingGeometry } from './detail-layout.mjs';
 import { productAttachments } from './hd-panel.mjs';
-import { patchPlan, composedPath } from './local-edit.mjs';
+import { composedPath, checkCopyRegions } from './local-edit.mjs';
+import { boardScope, boardTask, boardResult, samplePatch } from './board-revision.mjs';
+import { currentComposite } from './composite-revisions.mjs';
+import { shotRule, shotText } from './creative-direction.mjs';
 
 const file = (run, name) => path.join(run, name);
 const load = (run, name) => read(file(run, name));
@@ -128,7 +131,7 @@ export function detailMarkdown(detail, locale) {
       return '| ' + [i + 1 + ' · ' + label, panel.buyer_question + ' / ' + panel.new_answer,
         [panel.title, panel.subtitle, ...panel.extra_copy].filter(Boolean).join(' / '),
         panel.editor_copy.map(field => field.label + ' — ' + field.value).join(' / '),
-        ...(isChinese(locale) ? [] : [panel.copy_zh]), [panel.composition, panel.scene_physics].filter(Boolean).join(' / ')].map(clean).join(' | ') + ' |';
+        ...(isChinese(locale) ? [] : [panel.copy_zh]), [shotText(panel), panel.composition, panel.scene_physics].filter(Boolean).join(' / ')].map(clean).join(' | ') + ' |';
     }),
     '',
   ].join('\n');
@@ -163,7 +166,16 @@ export function claimDetail(run, capability) {
   need(exists(run, 'generation-result.json'), '先保存本次主图合集');
   const approval = requireApproval(run), detail = approval.detail;
   need(detail && !exists(run, 'detail-preview-0-claim.json'), '先确认详情方案，或续接已有小样领取记录');
+  const claim = detailTask(run,capability,approval,detail);
+  write(file(run,revisionName(0,'claim')),claim);
+  return claim;
+}
+
+function detailTask(run,capability,approval,detail,edit) {
   const market = load(run, 'inputs.json'), product = load(run, 'product-understanding.json'), style = load(run, 'style-analysis.json');
+  const main = edit?.main || currentComposite(run);
+  const listing = load(run,'six-image-blueprint.json').panels;
+  const used = listing.map((p,i)=>shotText({...p,...main.panel_sources[i]})+' '+main.panel_sources[i].scene_physics);
   const original = createHandoff(run, { ...capability, max_reference_images: undefined });
   const selected = load(run, 'reference-selection.json').selected;
   const ids = [...new Set(detail.panels.flatMap(p => p.source_ids))];
@@ -174,7 +186,7 @@ export function claimDetail(run, capability) {
   const panelInstructions = detail.panels.map((panel, i) => {
     const { width, height, label } = detail.profile.detail[i];
     return JSON.stringify({ number: i + 1, upload_slot: label, aspect: width + ':' + height, ...(panel.story_index ? {story:panel.story_index,continuation:panel.continuation,flow:panel.continuation ? (layout.sheet ? '延续同段场景，用完整的下一格取景，无新海报标题' : '延续同段场景，无新海报标题') : '此处开始本段叙事'} : {}),
-      composition: panel.composition, ...(panel.scene_physics ? {scene_physics:panel.scene_physics} : {}), ...(detail.layout ? {buyer_question:panel.buyer_question,new_answer:panel.new_answer,listing_overlap:panel.listing_overlap,visual_evidence:panel.visual_evidence,transition:panel.transition} : {}), image_copy: [panel.title, panel.subtitle, ...panel.extra_copy].filter(Boolean),
+      shot:shotText(panel), composition: panel.composition, ...(panel.scene_physics ? {scene_physics:panel.scene_physics} : {}), ...(detail.layout ? {buyer_question:panel.buyer_question,new_answer:panel.new_answer,listing_overlap:panel.listing_overlap,visual_evidence:panel.visual_evidence,transition:panel.transition} : {}), image_copy: [panel.title, panel.subtitle, ...panel.extra_copy].filter(Boolean),
       product_evidence: panel.source_ids, facts: product.facts.filter(f => panel.fact_ids.includes(f.id)).map(f => f.statement) });
   });
   const prompt = [
@@ -182,8 +194,10 @@ export function claimDetail(run, capability) {
     ...(detail.layout ? [productionPrompt(layout)] : ['严格按从左到右、从上到下的分格排列，每个区域是独立完成的可上传插图。不得让产品、文字、光影或装饰跨格。边界规整并可识别。',
     '建议合板宽高比约 ' + layout.ratio.toFixed(2) + ':1。分行及归一化有效矩形 ' + JSON.stringify(layout) + '。确保各块自身比例正确，允许外部中性空白辅助适配工具画布。']),
     (!layout.sheet && detail.layout?.mode==='continuous' ? '每段只渲染 image_copy。编号和 aspect 是未来的上传位标记，栏内连续阅读，段与段之间不画横框。' : '每格只渲染 image_copy 的确切文字。')+'模块名、编号、参数名和后台文案都不画进插图。无字位置保留真实商品标识。',
-    '同款产品参考依次为 ' + (ids.join('、') || '首个产品参考') + '。锁定商品身份 ' + JSON.stringify(product.identity_lock) + '。只按事实与图像证据展示可见结构。',
-    '整套风格 ' + [style.creative_summary, ...style.transferable, ...(detail.layout ? [] : style.set_rules)].join('。'),
+    '本品参考顺序 ' + (ids.join('、') || '首个产品参考') + '。锁定商品身份 ' + JSON.stringify(product.identity_lock) + '。只按事实与图像证据展示可见结构。',
+    shotRule, '主图已用镜头（只供避重，不上图）'+JSON.stringify(used)+'。详情换动作与取景并补充新证据，延续光影、字体与配色。',
+    '整套风格 ' + (edit?.style || [style.creative_summary, ...style.transferable, ...(detail.layout ? [] : style.set_rules)].join('。')),
+    edit?.request.design_guidance && edit.request.design_guidance!==edit.style ? edit.request.design_guidance : '',
     ...(['3.21', '3.26'].includes(market.detail_contract) && isDomestic(market) && !market.international ? [
       '国内详情逐屏执行已确认文案和场景。清楚区分主信息、说明、短标注和对照，用真实应用、细节窗口或信息条安排下半区。主题延续屏也需要独立的画面任务和已确认文字。按手机阅读大小保证字号，禁止临场补字。'
     ] : []),
@@ -191,12 +205,13 @@ export function claimDetail(run, capability) {
       '普通 A+ 的 '+layout.basic_merge_after+' 和 '+(layout.basic_merge_after + 1)+' 最终还会共用一个上传模块。两屏仍保留完整 970:600 的独立设计；各屏全部文字、产品关键结构、动作与标注集中在本屏纵向中部 46% 的通栏安全区，上下为可去掉的衔接背景。两屏使用相近背景与对齐点，实际上传时把两个安全区从上到下合成同一张 970×600。'
     ] : []),
     ...panelInstructions,
+    ...(edit?.style ? ['以本轮完整风格覆盖冲突的旧构图与装饰，保留各屏事实、文案和安全区。'] : []),
   ].join('\n');
-  const claim = { approval_digest: approval.digest, layout, ...(detail.layout ? {canvas_ratio: ratioString(layout.ratio), detail_geometry:true} : {geometry_in_prompt:true}), task_role: 'composite',
-    tool: capability.tool, capability, tool_arguments: { prompt, referenced_image_paths: references, transparent_background: false },
-    reference_hashes: references.map(p => hash(fs.readFileSync(p))) };
-  write(file(run, revisionName(0, 'claim')), claim);
-  return claim;
+  const task = edit ? boardTask(edit.sample,capability,references,prompt,edit.request) :
+    {tool:capability.tool, capability, tool_arguments:{prompt,referenced_image_paths:references,transparent_background:false},
+      reference_hashes:references.map(p=>hash(fs.readFileSync(p)))};
+  return { approval_digest:approval.digest, layout, ...(detail.layout ? {canvas_ratio:ratioString(layout.ratio), detail_geometry:true} : {geometry_in_prompt:true}),
+    task_role:'composite', ...task };
 }
 
 export function detailCurrent(run, approval) {
@@ -229,7 +244,9 @@ export function saveDetail(run, image, layout, evidence, revision = 0) {
   need(!exists(run, 'hd-crops.json') && text(evidence), '须在高清前保存本次真实小样回件');
   const approval = requireApproval(run), claim = load(run, revisionName(revision, 'claim'));
   need(claim.approval_digest === approval.digest && !exists(run, revisionName(revision, 'failure')), '详情任务版本失效');
-  if (revision) need(path.resolve(image) === composedPath(claim.local_edit), '使用 patch-finish 保存完整回贴结果');
+  const whole = revision && claim.regions?.length===0;
+  if (claim.regions) image = boardResult(run,claim,image,'detail-r'+revision);
+  else if (revision) need(path.resolve(image) === composedPath(claim.local_edit), '使用 patch-finish 保存完整回贴结果');
   const meta = imageIO({ action: 'inspect', files: [image] })[0];
   if (!revision) {
     need(!claim.reference_hashes.includes(meta.sha256) && claim.tool_arguments.referenced_image_paths.every((p, i) =>
@@ -239,8 +256,8 @@ export function saveDetail(run, image, layout, evidence, revision = 0) {
   if (approval.detail.layout && !sheet && !revision) {
     return saveReadingProof(run, approval, claim, image, layout, evidence, meta);
   }
-  let boxes = revision ? claim.boxes : layout?.boxes;
-  if (sheet && !revision) {
+  let boxes = revision && !whole ? claim.boxes : layout?.boxes;
+  if (sheet && (!revision || whole)) {
     need(layout?.content_checked === true, '先目视确认母版逐格完整、顺序正确且切线避开主体和文字');
     boxes ??= claim.layout.regions.map(({ bounds }) => bounds.map((v, i) => Math.round(v * (i % 2 ? meta.height : meta.width))));
   }
@@ -257,7 +274,7 @@ export function saveDetail(run, image, layout, evidence, revision = 0) {
     need(boxes.slice(0, i).every(([x, y, X, Y]) => r <= x || X <= l || b <= y || Y <= t), '裁片区域不得相互覆盖');
   }
   const columns = approval.detail.layout?.columns;
-  if (columns && !revision) {
+  if (columns && (!revision || whole)) {
     let previousRight = 0;
     for (const column of columns) {
       const [top, ...below] = column.map(index => boxes[index - 1]);
@@ -266,7 +283,7 @@ export function saveDetail(run, image, layout, evidence, revision = 0) {
       previousRight = top[2];
     }
   }
-  if (approval.detail.layout?.aplus_columns && !revision) {
+  if (approval.detail.layout?.aplus_columns && (!revision || whole)) {
     const [left, top, middle] = boxes[0];
     const right = boxes[3][2], bottom = boxes[2][3];
     need(boxes.slice(0, 3).every((box, i) => box[2] === middle && boxes[i + 3][0] === middle &&
@@ -328,7 +345,7 @@ export function saveDetail(run, image, layout, evidence, revision = 0) {
         publishFile(staged, modulePreviewPath, proof.sha256);
       } finally {fs.rmSync(staged, {force:true});}
     }
-    const result = { ...saved, revision, image_path: dest, boxes, source_boxes: sourceBoxes, original_sha256: meta.sha256,
+    const result = { ...saved, revision, ...(claim.suite_request ? {suite_request:claim.suite_request} : {}), ...(claim.style_override ? {style_override:claim.style_override} : {}), image_path: dest, boxes, source_boxes: sourceBoxes, original_sha256: meta.sha256,
       host_evidence: evidence, ...(readingPath ? {reading_image_path:readingPath} : {}),
       ...(modulePreviewPath ? {module_preview_path:modulePreviewPath} : {}) };
     try { write(resultPath, result); } catch (error) { if (error.code !== 'EEXIST') throw error; }
@@ -432,10 +449,10 @@ function saveReadingProof(run,approval,claim,image,measured,evidence,meta,parts=
   } finally {fs.rmSync(temp,{force:true});}
 }
 
-export function detailNative(run, response) {
+export function detailNative(run, response, revision = 0) {
   const match = typeof response?.image_url === 'string' && response.image_url.match(/^data:image\/(?:png|jpeg|webp);base64,([A-Za-z0-9+/=\r\n]+)$/);
   need(match, '请使用原生图片路径或实际 data URL');
-  const native = file(run, 'detail-preview-native.bin'), bytes = Buffer.from(match[1], 'base64');
+  const native = file(run, revision ? 'detail-preview-r'+revision+'-native.bin' : 'detail-preview-native.bin'), bytes = Buffer.from(match[1], 'base64');
   try { fs.writeFileSync(native, bytes, { flag: 'wx' }); }
   catch (error) {
     if (error.code !== 'EEXIST' || !fs.readFileSync(native).equals(bytes)) throw error;
@@ -453,23 +470,29 @@ export function reviseDetail(run, request, capability) {
     const patch = request.changed_panels?.find(p => p.index === i + 1);
     return patch ? validateDetailPanel({ ...panel, ...patch }, i + 1, market, product, current.profile, current.layout, current.editor_marketing_copy) : panel;
   });
-  const original = createHandoff(run, { ...capability, max_reference_images: undefined });
-  const selected = load(run, 'reference-selection.json').selected;
-  const ids = [...new Set((request.regions || []).flatMap(region => region.source_ids || []))];
-  const refs = productAttachments(run, market, product, ids, selected, original);
-  const revision = current.latest_revision + 1;
-  if (current.layout?.columns) {
-    for (const region of request.regions || []) {
-      const box = current.sample.boxes[region?.panel-1];
-      need(Number.isInteger(region?.panel) && box && Array.isArray(region.polygon) &&
-        region.polygon.every(point => Array.isArray(point) && point[0] >= box[0] && point[0] <= box[2] && point[1] >= box[1] && point[1] <= box[3]),
-        '详情局部修订须按手机编号填写 panel，并在该屏的母版坐标内圈选');
-    }
+  const regions = boardScope(request,current.sample);
+  if (regions.length) {
+    need((request.changed_panels || []).every(p=>regions.some(r=>r.panel===p.index)), '变更的详情屏必须有对应选区');
+    for (const panel of panels) checkCopyRegions(current.panels[panel.index-1],panel,regions.filter(r=>r.panel===panel.index));
   }
-  const local_edit = patchPlan(run, { base: current.sample.image_path, regions: request.regions, capability,
-    request: request.user_request, standaloneRefs: Object.fromEntries(ids.map((id, i) => [id, refs[i]])) });
-  const claim = { revision, approval_digest: approval.digest, base_sha256: current.sample.sha256,
-    boxes: current.sample.boxes, panels, local_edit, user_request: request.user_request, capability };
+  const revision = current.latest_revision + 1;
+  const changeStyle = !regions.length && request.style_change === true;
+  if (changeStyle) need(text(request.design_guidance),'详情换风格需完整新风格说明');
+  const main = currentComposite(run);
+  const suiteRequest = main.result.suite_request;
+  const paired = suiteRequest && suiteRequest !== current.sample.suite_request;
+  if (paired) need(!regions.length && (!request.design_guidance || !main.style_override || request.design_guidance===main.style_override),
+    '整套修订须提交完整详情母版并使用已选主图的新风格说明');
+  const previousStyle = current.sample.style_override || '';
+  const style = (paired && main.style_override) || (changeStyle ? request.design_guidance : previousStyle);
+  let task;
+  if (regions.length) {
+    const original = createHandoff(run, { ...capability, max_reference_images: undefined });
+    task = {approval_digest:approval.digest, ...samplePatch(run,current.sample,regions,capability,original,request)};
+  } else {
+    task = detailTask(run,capability,approval,{...current,panels},{sample:current.sample,request,style,main});
+  }
+  const claim = { ...task, revision, suite_request:suiteRequest || current.sample.suite_request, boxes:current.sample.boxes, panels, user_request:request.user_request, style_override:style };
   write(file(run, revisionName(revision, 'claim')), claim);
   return claim;
 }

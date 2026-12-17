@@ -101,6 +101,22 @@ def encode_listing(result, slot, destination):
 
 
 def main(request):
+    if request["action"] == "board_regions":
+        base, draft = load_rgb(request["base"]), load_rgb(request["source"])
+        if base.size != draft.size:
+            raise ValueError("整板尺寸不一致，请保留旧稿并报告，禁止逐格重生")
+        mask = Image.new("L", base.size)
+        draw = ImageDraw.Draw(mask)
+        for region in request["regions"]:
+            draw.polygon([tuple(p) for p in region["polygon"]], fill=255)
+        result = Image.composite(draft, base, mask)
+        target = Path(request["destination"])
+        if target.exists():
+            if load_rgb(target).tobytes() != result.tobytes():
+                raise ValueError("本次整板合成结果冲突")
+        else:
+            result.save(target, format="PNG")
+        return inspect(target)
     if request["action"] == "export_listing":
         return export_listing(request)
     if request["action"] == "basic_module":

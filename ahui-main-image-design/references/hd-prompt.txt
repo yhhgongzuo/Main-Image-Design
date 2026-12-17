@@ -1,15 +1,10 @@
 Generate one standalone square 1:1 image for panel {{PANEL}} on {{PLATFORM}}, at the highest native square resolution supported by the image tool.
 
-Attachment 1 is the approved design basis. Preserve its framing, composition, person and pose, camera, relative size, placement, occlusion, lighting, background, whitespace and typography. This panel: {{LAYOUT}}
-Visible product geometry: {{GEOMETRY}}
-Product identity: {{IDENTITY}}
-{{REFERENCES}}
-Use any additional product photos only for identity and existing visible details at the approved angle. Preserve the existing design and avoid importing their background, pose or styling.
+Enhance the approved crop in attachment 1 only. It is the sole visual authority. Preserve the exact silhouette, proportions, perspective, cutouts, component count, connections, visible surfaces, markings and occlusions. Preserve person, face, pose, grip, contact points, garment cut and print. Keep all positions, scale, lighting, background, graphics, whitespace and typography fixed.
+Improve only existing edges, visible texture and legible lettering. Never replace, reconstruct, reinterpret, re-pose or restyle the product. Do not infer hidden parts or invent unreadable markings. Fidelity takes priority over sharpness.
 {{MAIN}}
 
 Exact visible marketing copy (language: {{LANGUAGE}}):
 {{COPY}}
-Keep every supplied character, number, unit and label in its existing hierarchy. Physical product markings follow the visible product evidence.
-
-{{USER_CHANGE}}
+Keep every character, number, unit and label in its approved position and hierarchy. Do not add labels.
 Return one complete image in the same framing and orientation.

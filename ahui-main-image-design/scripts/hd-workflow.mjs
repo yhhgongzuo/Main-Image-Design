@@ -6,7 +6,8 @@ import { currentComposite, copyRecord } from './composite-revisions.mjs';
 import { normalizeLocale, requireCopyConfirmation } from './copy-language.mjs';
 import { userMessage } from './interaction.mjs';
 import { patchPlan, composedPath, checkCopyRegions } from './local-edit.mjs';
-import { panelPlan, productAttachments } from './hd-panel.mjs';
+import { validateCapability } from './host-adapter.mjs';
+import { panelPlan } from './hd-panel.mjs';
 import { detailCurrent, publishSuite, detailExportBox } from './detail-workflow.mjs';
 
 import { isDomestic, noCopyPanels, whitePanels } from './market-profile.mjs';
@@ -34,10 +35,13 @@ const attemptNumber = attempt => need(Number.isInteger(attempt) && attempt >= 1,
 const latestAttempt = (run, index) => Math.max(0, ...fs.readdirSync(run).filter(n => new RegExp(`^hd-${index}-\\d+-claim\\.json$`).test(n)).map(n => Number(n.split('-')[2])));
 const sourceNames = ['inputs.json','product-understanding.json','style-analysis.json','six-image-blueprint.json','interaction.json','composite-plan.json'];
 
+const hdOptions = [
+  '**1｜多窗口批量并行制作（推荐）**\n5 小时剩余 ≥5% 且周剩余 ≥2% 时，一次并发提交全部待制作图片，每图一个制作聊天，使用 GPT-6.2 Sol 轻度思考。任一项低于阈值且均未耗尽时，只在当前窗口逐张生成，不开新窗口、不并发。平台明确限制并发时按其上限派发，额度归零、平台拒绝或无法查询时暂停。',
+  '**2｜当前窗口逐张制作**\n沿用当前模型，逐张生成并保存。有余量就逐张提交，额度归零或平台拒绝时暂停。两种方式都保留进度，可续做。',
+];
 const hdInvitation = [
   '**小样满意了？请回复数字 1 或 2，选择高清制作方式。**',
-  '**1｜多窗口并行制作（推荐）**\n新开 6 个制作聊天，每个做一张高清图。多张同时制作，通常能大幅节省等待时间。',
-  '**2｜当前窗口逐张制作**\n在这个聊天里按顺序制作，做完一张再做下一张。',
+  ...hdOptions,
   '两种方式都是每张生成一次，共 6 次。实际额度以账户记录为准。',
 ].join('\n\n');
 function dispatchFromReply(response) {
@@ -58,6 +62,8 @@ export const DELIVERY_MESSAGE = '六张独立高清图已生成。**哪张需要
 function source(run) {
   const current = currentComposite(run);
   const detail = detailCurrent(run);
+  if (current.result.suite_request) need(detail?.sample.suite_request === current.result.suite_request,
+    '本次整套修订尚缺配套详情，请先保存新版详情，再展示高清选项');
   return { ...current, detail, digest: hash(JSON.stringify({ composite: current.digest, sources: sourceNames.map(name => load(run, name)), ...(detail ? { detail } : {}) })) };
 }
 function approved(run) {
@@ -76,7 +82,7 @@ export function previewHD(run) {
   const src = source(run), panels = src.panels;
   const old = exists(run, 'hd-approval.json') ? load(run, 'hd-approval.json') : null;
   const digest = hash(JSON.stringify({ source: src.digest, panels }));
-  const state = old?.digest === digest && old.choice_prompt === 1 ? old : { run_id: load(run, 'inputs.json').run_id, choice_prompt: 1, version: (old?.version || 0) + 1,
+  const state = old?.digest === digest && old.quota_policy === 1 ? old : { run_id: load(run, 'inputs.json').run_id, choice_prompt: 1, quota_policy: 1, version: (old?.version || 0) + 1,
     digest, source_digest: src.digest, composite_sha256: src.result.sha256, status: 'awaiting_approval', panels };
   atom(run, 'hd-approval.json', state);
   // Keep approved copy internal. The host displays only image_path and preview.
@@ -86,8 +92,7 @@ export function previewHD(run) {
       : '请查看主图小样和详情母版的整体风格、排版和内容。想改局部，直接说主图或详情的编号和位置。',
     ...(src.detail.sample.module_preview_path ? ['请一起看普通 A+ 合并模块小样，确认两段内容和手机字号。'] : []),
     '**小样满意后，单独回复 1 或 2。**',
-    '**1｜多窗口并行制作**\n主图和详情同一轮开窗，每张独立提交高清生成。',
-    '**2｜当前窗口逐张制作**\n在这里按编号逐张完成。',
+    ...hdOptions,
     '本套共有 ' + (6 + src.detail.panels.length) + ' 张高清制作图。',
   ].join('\n\n') : sampleMessage(src);
   return { version: state.version, digest: state.digest, status: state.status, image_path: src.result.image_path, revision: src.revision,
@@ -98,7 +103,7 @@ export function previewHD(run) {
 export function approveHD(run, response) {
   const state = load(run, 'hd-approval.json');
   need(!hasHDClaims(run), 'HD production already started');
-  need(state.choice_prompt === 1, 'Display hd-preview with both choices before approval');
+  need(state.choice_prompt === 1 && state.quota_policy === 1, 'Display hd-preview with both choices before approval');
   need(userMessage(response) && response.intent === 'approve_hd' && response.overall_approved === true && response.pending_changes === false, 'Explicit approval of overall direction required');
   const dispatch = dispatchFromReply(response);
   if (exists(run, 'composite-selection.json'))
@@ -145,13 +150,13 @@ export function splitHD(run) {
   write(file(run, 'hd-crops.json'), crops); return crops;
 }
 function prepareDetailHD(run, state, crop, capability, request) {
+  validateCapability(capability);
   const index = crop.index, number = index - 6, previous = latestAttempt(run, index);
-  const original = createHandoff(run, { ...capability, max_reference_images: undefined });
   const detail = detailCurrent(run), panel = detail.panels[number - 1], target = detail.profile.detail[number - 1];
-  const market = load(run, 'inputs.json'), product = load(run, 'product-understanding.json');
+  const market = load(run, 'inputs.json');
   need(hash(fs.readFileSync(crop.path)) === crop.sha256, '详情裁片变化');
   const label = '详情 ' + String(number).padStart(2, '0') + ' · ' + target.label;
-  const copy = { ...panel, index };
+  const copy = { index, title: panel.title, subtitle: panel.subtitle, extra_copy: panel.extra_copy, copy_zh: panel.copy_zh, repair_note: panel.repair_note };
   const mergeAfter = detail.layout?.basic_merge_after;
   const basicBandTarget = mergeAfter && [mergeAfter, mergeAfter + 1].includes(number) ?
     {width:target.width, height:target.height / 2} : undefined;
@@ -178,15 +183,15 @@ function prepareDetailHD(run, state, crop, capability, request) {
       Object.assign(copy, copyRecord(request.copy, index, market.locale, []));
       checkCopyRegions(prior, copy, request.regions);
     }
+    const original = createHandoff(run, { ...capability, max_reference_images: undefined });
     const local_edit = patchPlan(run, {base:basis.path, regions:request.regions, capability, index, original, request:request.user_request});
     return { ...shared, copy, local_edit, user_request: request.user_request, hd_plan: { mode: 'local_patch' },
       basis_sha256: basis.sha256, delivery_mode: 'composed_patch', status: 'awaiting_region_edits',
       ...(priorClaim.generated_detail ? {generated_detail: true, export_crop: priorExport?.box} : {}) };
   }
   need(!previous, '既有详情任务请续接原调用');
-  const selection = load(run, 'reference-selection.json').selected;
-  const ids = panel.source_ids.slice(0, (capability.max_reference_images ?? Infinity) - 1);
-  const references = [crop.path, ...productAttachments(run, market, product, ids, selection, original)];
+  need(path.resolve(crop.path) === path.resolve(run,'hd-crops',index+'.png'), '详情裁片编号不匹配');
+  const references = [crop.path];
   const [left, top, right, bottom] = crop.core || [0, 0, crop.width, crop.height];
   const coreWidth = right - left, coreHeight = bottom - top;
   const targetRatio = target.width / target.height;
@@ -199,26 +204,18 @@ function prepareDetailHD(run, state, crop, capability, request) {
       ? '按平台像素等效，上下合计约需补 ' + extraHeight + ' 像素。保留已有过渡，按内容在上下背景分配。'
       : '现有内容比例已接近目标，保留其构图比例和边缘走向。';
   const prompt = [
-    '只制作这一屏独立高清详情图。附件 1 是用户确认的裁片，输出工具可用的最高原生清晰度。按原版位置重绘清晰文字、商品细部及材质，保持构图、原有光线、商品比例、手部动作和标注指向。',
-    '已确认画面 ' + copy.composition + '。接触关系 ' + (copy.scene_physics || '按附件 1 执行') + '。',
+    '只对附件1这一屏已确认裁片做高清增强，输出最高可用原生清晰度。附件1是唯一画面依据。保持商品外轮廓、部件数量与连接、比例、透视、印花、标识、人物身份姿势、接触点、遮挡、图文位置及标注指向。仅增强已有边缘、可辨字形和材质。禁止换品、重构、补画被遮挡结构、猜测刻字或改变动作。保真优先于锐度。',
+    copy.repair_note ? '仅保留裁片中可见的修复结果，冲突时以图为准。'+copy.repair_note : '',
     crop.width !== coreWidth || crop.height !== coreHeight
       ? '附件 1 的确认区坐标为 ' + JSON.stringify([left, top, right, bottom]) + '，外围像素仅供判断过渡。'
       : '',
     '目标成品画幅（宽:高） ' + target.width + ':' + target.height + '。' + extension,
-    '在同一次高清绘制中生成真实连续的周围环境。沿已有材质、透视、光线、接触阴影和背景走向衔接。扩展区保持自然背景，不复制、镜像或拉长像素，不重复商品、手、工件、标签或框线。',
-    '若工具画布比例不同，请在画布中央按目标成品比例构建完整画面，所有标题、商品、接触点和标注均放入该区，区域外只留可裁的背景。完整保留目标区中的原构图和边缘过渡。',
-    detail.layout?.mode === 'continuous'
-      ? '保留确认裁片的上下边缘色调、结构走向与过渡。上一屏接入 ' +
-        (detail.panels[number - 2]?.transition || '页面首屏') + '。本屏接出 ' + copy.transition +
-        '。整页衔接 ' + detail.layout.join + '。保持背景连续，独立出图时也不要增加上下分割线。'
-      : '',
-    basicBandTarget ? '本屏还供普通 A+ 共用模块。将全部文字、产品关键结构、动作与标注放在本屏纵向中部 46% 的通栏安全区，上下为可去掉的衔接背景；保留整张横图的完整构图。' : '',
+    '整个原画面等比保留，不重新排版或挪动主体。仅在画幅不足的外围延续原有背景、透视和光影，工具多余画幅只留背景。保留上下边缘过渡，不新增分割线、商品、手或文字。',
+    basicBandTarget ? '保持已确认的中部安全区位置和内容，不为适配重新排版。' : '',
     '图内准确文案 ' + JSON.stringify([copy.title, copy.subtitle, ...copy.extra_copy].filter(Boolean)) + '。按原文字层级逐字绘制。',
-    ids.length ? '后续商品附件仅用于核对可见商品外观，按顺序为 ' + ids.join('、') + '。' : '',
-    '商品身份约束 ' + JSON.stringify(product.identity_lock) + '。',
   ].filter(Boolean).join('\n');
   return { ...shared, copy, task_role: 'hd', geometry_in_prompt: true, generated_detail: true, hd_plan: { mode: 'upscale' },
-    basis_sha256: crop.sha256, design_basis: crop.path, source_ids: ids, reference_hashes: references.map(f => hash(fs.readFileSync(f))),
+    basis_sha256: crop.sha256, design_basis: crop.path, source_ids: [], reference_hashes: [crop.sha256],
     status: 'awaiting_native_result', delivery_mode: 'first_result',
     tool_arguments: { prompt, referenced_image_paths: references, transparent_background: false } };
 }
@@ -281,43 +278,32 @@ function prepareHD(run, index, capability, request = null, spec = request?.hd_pl
     }
     appliedChanges = [...appliedChanges, request.user_request.message];
   } else need(request == null, 'Initial six tasks use the approved sample and copy');
-  // Validate original provenance, then apply the live attachment limit to this panel's subset.
-  const original = createHandoff(run, { ...capability, max_reference_images: undefined }), crop = crops.panels[index - 1];
+  // Initial HD uses the exact approved crop. Only a requested repair may attach product photos.
+  const crop = crops.panels[index - 1];
   need(crop.index === index && path.resolve(crop.path) === path.resolve(run, 'hd-crops', `${index}.png`), 'Invalid crop path');
   need(imageIO({ action: 'inspect', files: [crop.path] })[0].sha256 === crop.sha256, 'Crop changed');
-  const product = load(run, 'product-understanding.json'), p = composite.panel_sources[index - 1];
-  const selection = load(run, 'reference-selection.json').selected;
+  const p = composite.panel_sources[index - 1];
   const designBasis = previousResult ? previousResult.path : crop.path;
   const basisHash = previousResult ? previousResult.sha256 : crop.sha256;
   const white = whitePanels(market, blueprint).includes(index);
   if (request) {
     need(!spec?.basis_sha256 || spec.basis_sha256 === basisHash, 'Requested repair basis changed.');
+    const original = createHandoff(run, { ...capability, max_reference_images: undefined });
     const local_edit = patchPlan(run, {base:designBasis, regions:request.regions, capability, index, original, request:request.user_request});
     return {index, attempt, copy, locale, hd_plan:{mode:'local_patch'}, local_edit, applied_changes:appliedChanges,
       design_basis:designBasis, basis_sha256:basisHash, copy_batch_digest:request.panels ? request.copy_confirmation.digest : null,
       user_request:request.user_request, approval_digest:state.digest, capability, tool:capability.tool,
       delivery_mode:'composed_patch', status:'awaiting_region_edits'};
   }
+  validateCapability(capability);
   const plan = panelPlan(spec, request);
   need(!spec?.basis_sha256 || spec.basis_sha256 === basisHash, 'Panel plan must identify the current design basis');
-  const defaultIds = [...new Set([...p.angle_evidence.source_ids, ...p.source_ids])];
-  const maxProductRefs = (capability.max_reference_images ?? Infinity) - 1;
-  const ids = white && !request ? [] : plan.source_ids ?? defaultIds.slice(0, maxProductRefs);
-  need(ids.length <= maxProductRefs, 'Crop plus matching products exceed observed host limit');
-  const attachments = productAttachments(run, market, product, ids, selection, original);
-  const references = [designBasis, ...attachments];
-  const referenceNotes = ids.map((id, i) => `Attachment ${i + 2}: ${id}; ${i ? 'supporting detail' : 'primary angle evidence'} for the same product. Use visible product geometry only.`).join('\n');
-  const identity = product.identity_lock;
+  const references = [designBasis];
   const template = fs.readFileSync(new URL(domestic ? '../references/hd-prompt-domestic.txt' : '../references/hd-prompt.txt', import.meta.url), 'utf8');
   const variables = {
     PLATFORM: market.platform, PANEL: String(index), LANGUAGE: locale,
-    LAYOUT: plan.layout || 'Preserve all elements of attachment 1 at their existing positions.',
-    GEOMETRY: plan.geometry || 'Keep only the visible product surfaces supported by matching references.',
-    IDENTITY: JSON.stringify(Object.fromEntries(['silhouette','proportions','color','structure','material_appearance'].map(k => [k, identity[k]]))),
-    REFERENCES: referenceNotes,
     COPY: JSON.stringify({ title: copy.title, subtitle: copy.subtitle, extra_copy: copy.extra_copy }),
     MAIN: white ? 'Plain white product photograph; keep the complete approved item arrangement and its real markings.' : 'Preserve the visual treatment visible in this crop.',
-    USER_CHANGE: request ? `Apply only the requested edit. User request: ${request.user_request.message}${plan.change ? `\nExecution details: ${plan.change}` : ''}` : 'Increase clarity and resolution within the existing design. Preserve all approved visual elements, geometry and placement.',
   };
   const repairNote = p.repair_note?.trim();
   const target = suite?.listing[index - 1] || load(run, 'design-approval.json').detail?.profile.listing[index - 1];
@@ -328,8 +314,8 @@ function prepareHD(run, index, capability, request = null, spec = request?.hd_pl
       'Return one complete image with width-to-height ratio ' + target.width + ':' + target.height +
       '. Keep all approved subject and type. Adapt edges with the existing background to preserve the composition.') : template;
   const prompt = basisTemplate.replace(/\{\{([A-Z_]+)\}\}/g, (_, name) => { need(Object.hasOwn(variables, name), 'Unknown prompt variable'); return variables[name]; });
-  const repairedPrompt = repairNote ? `${prompt}\nPreserve this panel's approved repair as shown in attachment 1. It takes precedence over older pose or geometry directions: ${repairNote}\n` : prompt;
-  return { index, attempt, ...(reframe ? { geometry_in_prompt: true } : {}), panel_label: (blueprint.panels[index - 1]?.purpose || (white ? '白底商品图' : '商品图')).replace(/[\r\n]+/g, ' ').slice(0, 36), copy, locale, canvas_ratio: '1:1', task_role: 'hd', hd_plan: plan, source_ids: ids, basis_sha256: basisHash, reference_hashes: references.map(f => hash(fs.readFileSync(f))), design_basis: designBasis, applied_changes: appliedChanges,
+  const repairedPrompt = repairNote ? `${prompt}\nPreserve this panel's approved repair as shown in attachment 1. Use this note only where visible, with the crop taking precedence: ${repairNote}\n` : prompt;
+  return { index, attempt, ...(reframe ? { geometry_in_prompt: true } : {}), panel_label: (blueprint.panels[index - 1]?.purpose || (white ? '白底商品图' : '商品图')).replace(/[\r\n]+/g, ' ').slice(0, 36), copy, locale, canvas_ratio: '1:1', task_role: 'hd', hd_plan: plan, source_ids: [], basis_sha256: basisHash, reference_hashes: references.map(f => hash(fs.readFileSync(f))), design_basis: designBasis, applied_changes: appliedChanges,
     copy_batch_digest: request?.panels ? request.copy_confirmation.digest : null,
     user_request: request?.user_request || null, approval_digest: state.digest, status: 'awaiting_native_result', delivery_mode: 'first_result', tool: capability.tool, capability,
     tool_arguments: { prompt: repairedPrompt, referenced_image_paths: references, transparent_background: false } };
@@ -368,7 +354,10 @@ export function claimHDBatch(run, capability, plans = null, requestedDispatch) {
   if (plans !== null) need(Array.isArray(plans) && plans.length === 6 && plans.every((p,i) => p?.index === i+1), 'Supply six ordered HD plans');
   const suite = load(run, 'design-approval.json').detail?.profile;
   const jobs = Array.from({ length: 6 + (suite?.detail.length || 0) }, (_, i) => prepareHD(run, i + 1, capability, null, plans?.[i], suite));
-  // Claim the full batch before dispatch. Apply only an observed host limit.
+  need(jobs.every(job => job.tool_arguments.referenced_image_paths.length === 1 &&
+    job.tool_arguments.referenced_image_paths[0] === job.design_basis && job.reference_hashes[0] === job.basis_sha256),
+    '首次高清只能发送当前确认裁片');
+  // Prepare all prompts once. Actual submission requires a fresh quota decision.
   const max_concurrency = dispatch === 'sequential' ? 1 : Math.min(jobs.length, capability.max_concurrency ?? jobs.length);
   const batch = { jobs, dispatch, max_concurrency };
   writeHDOnce(file(run, 'hd-batch-claim.json'), batch);
@@ -378,6 +367,7 @@ export function claimHDBatch(run, capability, plans = null, requestedDispatch) {
 export function windowTasks(run, index, attempt, dispatch = 'windows') {
   if (index !== undefined) panelIndex(index);
   const batch = load(run, 'hd-batch-claim.json');
+  dispatch ??= batch.dispatch;
   need(batch.dispatch === dispatch, 'Batch belongs to a different execution mode');
   const state = approved(run);
   if (state.choice_prompt === 1) need(state.dispatch === dispatch, 'HD mode differs from approval');
@@ -395,11 +385,30 @@ export function windowTasks(run, index, attempt, dispatch = 'windows') {
     if (!fs.existsSync(dest)) writeHDOnce(dest, job);
     return job;
   });
-  return { jobs, limit: batch.max_concurrency };
+  return { jobs, dispatch, limit: batch.max_concurrency };
+}
+// Store only the decision and permitted job numbers. Account readings stay transient.
+export function hdGate(run) {
+  if (exists(run, 'hd-paused.json')) return load(run, 'hd-paused.json');
+  return exists(run, 'hd-gate.json') ? load(run, 'hd-gate.json') : { mode:'check', next:[] };
+}
+export function setHDGate(run, gate) {
+  if (gate.mode === 'paused') atom(run, 'hd-paused.json', gate);
+  atom(run, 'hd-gate.json', gate);
+  return gate;
+}
+export function permitted(gate, mode, index) {
+  return gate.mode === mode && gate.next.includes(index) && Date.now() < gate.expires;
 }
 // A serial runner gets one fresh submission at a time. A started task is recovery-only.
 export function nextSequentialHD(run) {
-  const { jobs } = windowTasks(run, undefined, undefined, 'sequential');
+  const { jobs } = windowTasks(run, undefined, undefined, null);
+  const gate = hdGate(run);
+  for (const { index, attempt } of jobs) {
+    const has = suffix => exists(run, key(index, attempt, suffix));
+    if (has('result') || (has('failure') && load(run, key(index, attempt, 'failure')).definitive)) continue;
+    if ((has('dispatch') || has('thread')) && !has('deferred')) return {status:'wait_window', index, attempt};
+  }
   for (const { index, attempt, reference_hashes, tool_arguments, delivery_mode } of jobs) {
     const marker = suffix => key(index, attempt, suffix);
     if (exists(run, marker('result'))) continue;
@@ -408,6 +417,7 @@ export function nextSequentialHD(run) {
     if (delivery_mode==='detail_scale' && exists(run,marker('started')) && !exists(run,marker('failure'))) return {status:'render_local',index,attempt,task_path};
     if (exists(run, marker('started')) || exists(run, marker('failure')))
       return { status: 'recover_original', index, attempt, task_path };
+    need(permitted(gate, 'sequential', index), 'Check hd-quota before each sequential image');
     need(tool_arguments.referenced_image_paths.every((p, i) => hash(fs.readFileSync(p)) === reference_hashes[i]), 'Claimed reference changed');
     try { writeHDOnce(file(run, marker('started')), { started_at: new Date().toISOString(), dispatch: 'sequential' }); }
     catch (err) {
@@ -520,6 +530,12 @@ export function failHD(run, index, attempt, failure) {
   panelIndex(index); attemptNumber(attempt); approved(run); load(run, key(index, attempt, 'claim'));
   need(!exists(run, key(index, attempt, 'result')), 'Output exists; save or deliver it');
   need(text(failure.reason) && text(failure.host_evidence) && typeof failure.definitive === 'boolean', 'Record actual tool failure and whether result is definitely unavailable');
+  const limit = failure.quota_exhausted === true || /usage limit|quota exceeded|insufficient_quota|额度(不足|耗尽|已用完)/i.test(failure.reason);
+  const throttle = failure.rate_limited === true || /rate[ _-]?limit|too many requests|限流|请求过于频繁/i.test(failure.reason);
+  if (limit || throttle) {
+    const gate = hdGate(run);
+    setHDGate(run, { mode:'paused', reason:limit ? 'limit' : 'throttle', single:gate.single, manual_single:gate.manual_single, next:[] });
+  }
   atom(run, key(index, attempt, 'failure'), failure); return failure;
 }
 export function finishHD(run, only) {

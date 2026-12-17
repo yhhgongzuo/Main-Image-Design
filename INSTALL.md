@@ -1,14 +1,18 @@
-# 安装「阿辉的电商设计」4.0.0
+# 阿辉的电商设计 V4.3.1
 
-把 ZIP 发给你的 Agent，说 **帮我安装这个技能**。安装完成后，新建聊天，上传同款商品的多角度照片，输入「用阿辉的电商设计」即可开始。
+把这个 ZIP 发给 Agent，说「帮我安装这个技能」。安装后新开聊天，上传商品图，输入「用阿辉的电商设计」。
 
 ## 给执行安装的 Agent
 
-1. 解压后先读取本页。完整 Skill 在 `ahui-main-image-design/`。沿用该内部 ID 查找已安装实例，包括显示旧名称的实例。安装命令应在分享包顶层运行。
-2. **Codex** 使用 `node install.mjs`。安装器优先使用当前 `CODEX_HOME`，否则查找用户的 `.agents/skills` 和 `.codex/skills`。如果 Codex 在其他范围安装了此技能，或找到多个实例，先从宿主确认当前生效的位置，再显式传 `--target "<现有技能目录的绝对路径>"`。
-3. **其他 Agent** 先确认真实技能管理入口和已安装版本。有可写的技能目录时，执行 `node install.mjs --host "<实际宿主名称>" --target "<技能目录的绝对路径>"`。安装需 Node.js 20+，运行需 Python 3.9+ 和 Pillow。需补依赖时，优先使用宿主现有环境，安装器可在此 Skill 内创建独立的 Python 环境。Windows、macOS 和 Linux 使用同一条 Node 命令。
-4. 安装器会校验分享包，首次安装返回 `installed`，旧版备份并在原位置替换后返回 `updated`，同版直接返回 `skipped_same` 并保留当前适配，更高版本返回 `skipped_newer`。如果宿主只支持界面导入，先在宿主查版本，旧版使用其更新或覆盖入口，首次安装按其规范从 `ahui-main-image-design/` 导入。宿主要求 ZIP 中直接包含 `SKILL.md` 时，把该目录下的完整内容按宿主要求重新装 ZIP。
-5. 确认宿主能加载技能，再查当前可用的图像生成和编辑工具。Codex 优先用原生 imagegen。其他宿主读取 [平台适配](ahui-main-image-design/references/host-compatibility.md) 和 [宿主自行适配](ahui-main-image-design/references/local-adaptation.md)，依据真实工具参数衔接参考图、本地路径或附件 ID、任务状态与回件。遇到接口差异，只调整规定的接口层并验证、登记。保留完整提示词、工作流程和确认规则。
-6. 简短告诉用户安装或更新状态及使用口令。能否完整出图取决于当前宿主能提供的生图能力。以安装状态、宿主发现和实际工具能力为准，安装期间无需消耗生图额度。
+1. 用 UTF-8 解压到可写的临时目录，保留完整层级。以本页为分享包入口，以下命令均在本页所在目录执行。技能目录为 `ahui-main-image-design/`。以此 ID 和 SKILL.md 的 name 查找实际生效的安装实例，旧显示名也要识别。不要把临时解压目录当成已安装实例。
+2. 复用现有 Node.js 20+、Python 3.9+ 和 Pillow。缺少运行环境时按本机权限补齐，必要时用环境变量 `AHUI_PYTHON` 指向合适的 Python 可执行文件。安装器可为缺少 Pillow 的技能创建独立环境。Windows、macOS、Linux 都用以下 Node 命令，路径有空格时加引号。
+3. **默认 Codex** 运行 `node install.mjs`。优先检查 CODEX_HOME 下的 skills 和用户的 .agents/skills，未设置 CODEX_HOME 时也检查 .codex/skills。若有多份、目录是链接或安装在其他位置，按宿主加载记录确认生效的真实目录，运行 `node install.mjs --target "<该技能完整绝对目录>"`。
+4. **其他 Agent** 自行查明技能注册位置，运行 `node install.mjs --host "<实际宿主名>" --target "<该技能完整绝对目录>"`。目标是此技能独占的文件夹，不能指向上级技能集合。仅支持原生导入时，先在宿主查 ID 和版本，按相同的版本规则更新。若要求 SKILL.md 在根目录，临时将 ahui-main-image-design 内全部内容按宿主要求封装导入。
+5. 顶层安装器校验原包，首次安装返回 installed，旧版自动备份到技能集合旁的 .ahui-skill-backups 并原位更新，返回 updated。同版 skipped_same 保留已有适配，更高版 skipped_newer 不降级。这两种情况都不重复安装。若提示 needs_attention，核实具体原因和安装状态后处理，禁止强制覆盖无关目录。旧版有本机适配时依据新版本重新核实接口，不将旧脚本混入新版。
+6. 核实宿主实际发现该技能，按需重载。可在已安装技能目录运行 `node scripts/install.mjs --check --host "<实际宿主名>"` 检查本地环境。同版环境缺依赖只补依赖。技能行为以当前 SKILL.md 及其阶段文档为准，新商品默认主图和详情整套。文档中的历史版本与备份路径仅供追溯，无需寻找旧文件。
 
-宿主确需修改接口时，原版 `scripts/verify.mjs` 的正则可能把「实际输出目录」模板、文档内锚点或代码中的普通字符串误判为链接或依赖。遇到这些误报，可在独立验证副本中校验文档路径及锚点、所有 JavaScript 文件的语法及实际 import 声明。适配记录填写实际验证命令与结果，保留安装包里的原校验脚本和发布清单。
+## 由当前 Agent 完成生图工具适配
+
+读取[平台适配](ahui-main-image-design/references/host-compatibility.md)和[本机适配](ahui-main-image-design/references/local-adaptation.md)。Codex 优先用原生 imagegen。其他平台自动核对已有工具和接口字段，选已配置、可明确绑定参考图并支持编辑的高质量工具。按真实参数填写 host-tool-v1 能力记录，优先直接用 scripts/map-call.mjs 映射每个任务。保留提示词全文、原图顺序和校验，按真实路径、附件 ID 或获准的 URL 绑定。核实模型、尺寸、并发、异步查询及保存方式，不虚构参数，不读取或分发密钥。
+
+优先通过宿主工具层适配，保留技能原件。确需修改接口文件时按本机适配文档验证、登记。不得修改提示词、设计流程、用户确认或额度规则。缺少多窗口或额度查询时遵循[高清制作](ahui-main-image-design/references/hd-production.md)，用户明确选 2 后可按规则在当前聊天逐张制作。安装期间不调用真实生图，不更改全局模型设置。简短告知安装状态、使用口令及尚缺的实际能力。

@@ -15,10 +15,10 @@ export function panelPlan(spec, request) {
   }
   if (request) need(typeof spec.change === 'string' && spec.change.trim(), 'Describe the specific requested edit');
   else need(spec.change == null, 'Initial HD only enhances the approved crop');
-  return spec;
+  return request ? spec : {mode, source_ids:[]};
 }
 
-// HD may need another view of the same registered SKU that was outside the composite budget.
+// Only sample design and requested repairs may use additional registered product views.
 export function productAttachments(run, market, product, ids, selected, handoff) {
   return ids.map(id => {
     const source = product.sources.find(s => s.id === id && s.membership === 'main_product' && s.product_id === product.product_id);

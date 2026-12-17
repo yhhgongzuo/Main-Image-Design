@@ -44,14 +44,15 @@ function compare(installed, incoming) {
 
 function codexTarget() {
   const home = os.homedir();
-  const candidates = process.env.CODEX_HOME
-    ? [path.resolve(process.env.CODEX_HOME, 'skills', id)]
-    : [path.join(home, '.agents', 'skills', id), path.join(home, '.codex', 'skills', id)];
-  const existing = candidates.filter(target => fs.existsSync(target));
+  const codex = path.join(home, '.codex', 'skills', id);
+  const agents = path.join(home, '.agents', 'skills', id);
+  const preferred = process.env.CODEX_HOME ? path.resolve(process.env.CODEX_HOME, 'skills', id) : agents;
+  const candidates = process.env.CODEX_HOME ? [preferred, agents] : [agents, codex];
+  const existing = [...new Set(candidates)].filter(dir => fs.existsSync(path.join(dir, 'SKILL.md')));
   if (existing.length > 1) {
     throw new Error(`发现多份安装。请传入 Codex 当前加载的目录 --target：${existing.join('、')}`);
   }
-  return existing[0] ?? candidates[0];
+  return existing[0] ?? preferred;
 }
 
 function contains(parent, child) {
@@ -86,12 +87,19 @@ try {
     console.log(JSON.stringify({ status: order === 0 ? 'skipped_same' : 'skipped_newer',
       target, version: installed }, null, 2));
   } else {
+    const probe = spawnSync(process.execPath, [path.join(source, 'scripts', 'install.mjs'),
+      '--host', host, '--check'], { encoding: 'utf8', windowsHide: true });
+    if (probe.status !== 0) throw new Error(probe.stderr || '请检查 Node.js 20+。');
+    if (!JSON.parse(probe.stdout).python) throw new Error('请先准备 Python 3.9+ 或指定 AHUI_PYTHON，再运行安装。');
     const args = [path.join(source, 'scripts', 'install.mjs'),
       '--host', host, '--target', target, '--install-deps'];
     if (existing) args.push('--replace');
     const result = spawnSync(process.execPath, args, { encoding: 'utf8', windowsHide: true });
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error(result.stderr.trim() || '技能安装未完成。');
+    if (readVersion(target) !== version || verifyBundle(target).manifest.version !== version) {
+      throw new Error('安装后的版本与分享包不一致。');
+    }
     console.log(JSON.stringify({ ...JSON.parse(result.stdout),
       status: installed ? 'updated' : 'installed' }, null, 2));
   }

@@ -25,7 +25,13 @@ for (const file of files) {
     const content = fs.readFileSync(file,'utf8');
     // Literal Markdown examples in code blocks and inline code are not file links.
     const prose = content.replace(/^```[^\n]*\n[\s\S]*?^```[^\n]*$/gm, '').replace(/`[^`\n]+`/g, '');
-    for (const [, target] of prose.matchAll(/\]\(([^)]+)\)/g)) if (!/^https?:/.test(target)) assert.ok(fs.existsSync(path.resolve(path.dirname(file),target)),`Missing link ${target}`);
+    for (const [, target] of prose.matchAll(/\]\(([^)]+)\)/g)) if (!/^https?:/.test(target)) {
+      const [relative, anchor] = target.split('#');
+      const linked = path.resolve(path.dirname(file),relative);
+      assert.ok(fs.existsSync(linked),`Missing link ${target}`);
+      if (anchor) assert.ok(fs.readFileSync(linked,'utf8').split(/\r?\n/).some(line =>
+        /^#+ /.test(line) && line.replace(/^#+ +/,'') === anchor),`Missing heading ${target}`);
+    }
   }
   if (file.endsWith('.mjs')) {
     const syntax = spawnSync(process.execPath,['--check',file],{encoding:'utf8',timeout:15000});
@@ -33,7 +39,7 @@ for (const file of files) {
     if (file.includes(`${path.sep}scripts${path.sep}`) && !file.endsWith('verify.mjs')) {
       const content = fs.readFileSync(file,'utf8');
       assert.doesNotMatch(content, /\bfetch\s*\(|https\.request|https\.get|OPENAI_API_KEY|THINKAI|update-from-github|resolve-image-provider/);
-      for (const [, target] of content.matchAll(/from ['"]([^'"]+)['"]/g)) assert.ok(target.startsWith('node:') || (target.startsWith('./') && fs.existsSync(path.resolve(path.dirname(file),target))),`External dependency: ${target}`);
+      for (const [, target] of content.matchAll(/^\s*(?:import|export)\s+(?:[^;'"]*?\bfrom\s+)?['"]([^'"]+)['"]/gm)) assert.ok(target.startsWith('node:') || (target.startsWith('./') && fs.existsSync(path.resolve(path.dirname(file),target))),`External dependency: ${target}`);
     }
   }
 }

@@ -15,6 +15,9 @@ import { currentComposite, claimCompositeRevision, saveCompositeRevision, failCo
 
 import { auditCreative, CREATIVE_CHECKS } from '../scripts/creative-direction.mjs';
 import { previewHD, approveHD, splitHD, claimHD, saveHD, saveHDResponse, failHD, finishHD, claimHDBatch, dispatchNativeBatch } from '../scripts/hd-workflow.mjs';
+import { checkQuota, quotaLevel, windowStatus, reserveWindow, startWindow, bindWindow } from '../scripts/hd-windows.mjs';
+import { nextSequentialHD } from '../scripts/hd-workflow.mjs';
+import { claimDetail, saveDetail } from '../scripts/detail-workflow.mjs';
 import { INFORMATION_TOPICS } from '../scripts/interaction.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -26,8 +29,8 @@ const make = runPython(['-c',
 assert.equal(make.status,0,make.stderr);
 const cap = {available:true,tool:'image_gen__imagegen',explicit_image_paths:true};
 const json = (file, data) => fs.writeFileSync(file,JSON.stringify(data,null,2));
-function fixture({products=[0,1,2], platform='Amazon US', userText='用户指定的产品', docs=[], hasStyle=true, mode='plan'}={}) {
-  const input = {product_images:products.map(i => path.join(temp,`${i}.png`)),style_image:hasStyle?path.join(temp,'4.png'):null,platform,user_text:userText,information_files:docs,workflow_mode:mode,generation_request:mode==='generate'?{role:'user',message:'请制作六图合集',message_id:'MOCK-initial'}:null};
+function fixture({deliverable, products=[0,1,2], platform='Amazon US', userText='用户指定的产品', docs=[], hasStyle=true, mode='plan'}={}) {
+  const input = {deliverable,product_images:products.map(i => path.join(temp,`${i}.png`)),style_image:hasStyle?path.join(temp,'4.png'):null,platform,user_text:userText,information_files:docs,workflow_mode:mode,generation_request:mode==='generate'?{role:'user',message:'请制作六图合集',message_id:'MOCK-initial'}:null};
   const {run_dir:run} = inspectInputs(input,temp), m=read(path.join(run,'inputs.json'));
   const p={status:'reviewed',product_id:'MAIN',name:'合约测试对象',category:'模拟数据',identity_summary:'只用于程序测试的颜色块',
     sources:m.products.map((s,i)=>({id:s.id,product_id:'MAIN',membership:'main_product',role:['primary_identity','side','detail'][i%3],quality:0.9,visual_summary:'测试占位证据',unique_contribution:`视角 ${i}`,observed_facts:['测试形态'],visible_text:{status:'not_visible',items:[]},uncertainty_notes:[]})),
@@ -46,6 +49,7 @@ function fixture({products=[0,1,2], platform='Amazon US', userText='用户指定
   b.panels.forEach((panel,i)=> {
     const fields=['angle','distance','focus','presentation','composition','typography','title_position','decoration','text_product_relation','visual_focus','rhythm'];
     fields.forEach((key,j)=>panel[key]=directions[i][j]);
+    panel.pose='静物';
     panel.difference=`模拟差异：${panel.focus}`;
     panel.lighting_materials='侧光区分表面与边缘，保持真实材质';
     panel.scene_physics='无人；接地阴影与支撑面一致';
@@ -70,7 +74,9 @@ function fixture({products=[0,1,2], platform='Amazon US', userText='用户指定
     interaction.style={mode:'recommendation',status:'selected',options:['A','B','C'].map(id=>({id,name:id==='A'?s.name:`Style ${id}`,description:`Direction ${id}`,fit:`Reason ${id}`})),selected_id:'A',response:{role:'user',message:'A',message_id:'MOCK-style'}};
   }
   const persist=(refreshReview=true)=>{
-    if(refreshReview) b.creative_review={digest:auditCreative(b,p,styleLock(s)).digest,checks:Object.fromEntries(CREATIVE_CHECKS.map(k=>[k,{status:'pass',notes:'MOCK semantic review; not visual validation'}])),accepted_repetitions:[]};
+    const detailFile = path.join(run, 'detail-blueprint.json');
+    const detailShots = fs.existsSync(detailFile) ? read(detailFile).panels : [];
+    if(refreshReview) b.creative_review={digest:auditCreative(b,p,styleLock(s),detailShots).digest,checks:Object.fromEntries(CREATIVE_CHECKS.map(k=>[k,{status:'pass',notes:'MOCK semantic review; not visual validation'}])),accepted_repetitions:[]};
 json(path.join(run,'interaction.json'),interaction);json(path.join(run,'product-understanding.json'),p);json(path.join(run,'style-analysis.json'),s);json(path.join(run,'six-image-blueprint.json'),b);}; persist();
   return {run,m,p,s,b,interaction,persist,input};
 }
@@ -1047,4 +1053,169 @@ test('V3.11: independent HD workers, interrupted handoff, reversed completion an
   const done = await cmd('hd-finish');
   assert.equal(done.status,'complete');
   assert.deepEqual(done.panels.map(p=>path.basename(p.image_path)),['01.png','02.png','03.png','04.png','05.png','06.png']);
+});
+
+const usage = (five,week) => ({'five-used':five,'week-used':week});
+function quotaRun(message, capability=cap, deliverable='main') {
+  const f=fixture({deliverable});
+  if (deliverable === 'suite') {
+    const panels = f.b.panels.map(({index}) => ({
+      index, topics:['Detail'], buyer_question:'Detail '+index, new_answer:'Extra view '+index,
+      compared_listing:[index], listing_overlap:'Shape', visual_evidence:'Visible edge', transition:'Same background',
+      angle:'Detail angle '+index, distance:'Close-up', focus:'Edge '+index, pose:'静物',
+      composition:'Detail view '+index, scene_physics:'Resting on a table',
+      title:'Detail', subtitle:'', extra_copy:[], copy_zh:'细节', editor_copy:[], source_ids:['P1'], fact_ids:[]
+    }));
+    json(path.join(f.run,'detail-blueprint.json'), {copy_locale:'en-US', topics:['Detail'], panels,
+      layout:{mode:'continuous', reason:'A+ test', join:'Continuous background'}});
+  }
+  compile(f);claimGeneration(f.run,cap);
+  saveResult(f.run,path.join(temp,'grid.png'),'MOCK-composite-result');
+  if (deliverable === 'suite') {
+    claimDetail(f.run,cap);
+    const sheet = path.join(temp,'aplus-test.png');
+    const raster = runPython(['-c','from PIL import Image; import sys; Image.new("RGB",(192,128),"cyan").save(sys.argv[1])',sheet]);
+    assert.equal(raster.status,0,raster.stderr);
+    saveDetail(f.run,sheet,{content_checked:true},'MOCK-detail-result');
+  }
+  const preview=previewHD(f.run);
+  assert.match(preview.preview,/GPT-6.2 Sol/);
+  assert.match(preview.preview,/一次并发提交全部/);
+  approveHD(f.run,{...hdResponse(preview),message}); splitHD(f.run);
+  return {f,batch:claimHDBatch(f.run,capability)};
+}
+
+test('V4.1: both rolling limits, missing readings and explicit block',()=>{
+  for (const [five,week,expected] of [[70,90,'normal'],[71,20,'normal'],[5,91,'normal'],[95,98,'normal'],[95.01,0,'low'],[0,98.01,'low'],[99,99,'low'],[100,0,'exhausted'],[0,100,'exhausted'],
+    [null,45,'unknown'],['',undefined,'unknown'],[101,10,'unknown'],[99,null,'unknown'],[100,null,'exhausted']])
+    assert.equal(quotaLevel(usage(five,week)),expected);
+  assert.equal(quotaLevel({...usage(0,0),event:'limit'}),'limit');
+});
+test('V4.3.1: at exactly 5% and 2% all twelve images are released before any result',()=>{
+  const {f:{run},batch}=quotaRun('1',cap,'suite');
+  const all=[1,7,2,8,3,9,4,10,5,11,6,12];
+  assert.equal(batch.max_concurrency,12);
+  assert.deepEqual(checkQuota(run,usage(95,98)).next,all);
+  assert.deepEqual(windowStatus(run).next,all);
+  for (const index of all) reserveWindow(run,index,1);
+  assert.equal(checkQuota(run,usage(95,98)).mode,'wait');
+  assert.throws(()=>reserveWindow(run,1,1));
+});
+test('V4.3.1: either low balance permits only one current-chat job, then rechecks',()=>{
+  const {f}=quotaRun('1',cap,'suite'), run=f.run;
+  for (const [i,limits] of [[1,usage(96,0)],[2,usage(0,99)],[3,usage(99,99)]]) {
+    const gate=checkQuota(run,limits);
+    assert.equal(gate.reason,'low');
+    assert.equal(gate.mode,'sequential');
+    assert.deepEqual(gate.next,[i]);
+    assert.equal(windowStatus(run).window_slots,0);
+    assert.throws(()=>reserveWindow(run,i,1));
+    assert.equal(nextSequentialHD(run).index,i);
+    assert.equal(nextSequentialHD(run).status,'recover_original');
+    assert.equal(checkQuota(run,usage(95,98)).mode,'wait');
+    savePanel(f,i);
+    assert.throws(()=>nextSequentialHD(run));
+  }
+  assert.equal(checkQuota(run,usage(99,100)).mode,'paused');
+  assert.deepEqual(checkQuota(run,{...usage(95,98),resume:'yes'}).next.sort((a,b)=>a-b),[4,5,6,7,8,9,10,11,12]);
+});
+test('V4.3.1: low quota drains in-flight work and blocks reserved workers before generation',()=>{
+  const {f}=quotaRun('1'), run=f.run;
+  checkQuota(run,usage(0,0));
+  reserveWindow(run,1,1); startWindow(run,1,1);
+  reserveWindow(run,2,1);
+  assert.equal(checkQuota(run,usage(96,0)).mode,'wait');
+  assert.throws(()=>startWindow(run,2,1),/do not submit/);
+  assert.throws(()=>reserveWindow(run,3,1));
+  assert.equal(nextSequentialHD(run).status,'wait_window');
+  savePanel(f,1);
+  assert.deepEqual(checkQuota(run,usage(96,0)).next,[2]);
+  assert.equal(nextSequentialHD(run).index,2);
+  savePanel(f,2);
+  assert.deepEqual(checkQuota(run,usage(95,98)).next,[3,4,5,6]);
+});
+test('V4.3: explicit host capacity, partial delivery and manual sequential resume',()=>{
+  const {f,batch}=quotaRun('1',{...cap,max_concurrency:2}), run=f.run;
+  const normal=usage(0,0), low=usage(75,30);
+  assert.equal(batch.max_concurrency,2);
+  assert.throws(()=>reserveWindow(run,1,1));
+  assert.equal(checkQuota(run,{}).mode,'paused');
+  assert.equal(checkQuota(run,normal).mode,'paused');
+  assert.deepEqual(checkQuota(run,{...normal,resume:'yes'}).next,[1,2]);
+  for(const i of [1,2]) {
+    const r=reserveWindow(run,i,1);
+    assert.equal(r.model,'gpt-6.2-sol'); assert.equal(r.thinking,'low');
+    bindWindow(run,i,1,'mock','mock-'+i,'create_thread'); startWindow(run,i,1);
+    assert.throws(()=>startWindow(run,i,1));
+  }
+  assert.throws(()=>reserveWindow(run,3,1));
+  savePanel(f,2);
+  assert.equal(windowStatus(run).window_slots,0);
+  assert.deepEqual(checkQuota(run,low).next,[3]);
+  assert.equal(checkQuota(run,{...low,single:'yes'}).mode,'wait');
+  assert.equal(nextSequentialHD(run).status,'wait_window');
+  checkQuota(run,{event:'limit'});
+  savePanel(f,1);
+  const report=finishHD(run);
+  assert.equal(report.status,'partial');assert.equal(report.panels.filter(p=>p.image_path).length,2);
+  assert.throws(()=>nextSequentialHD(run));
+  assert.equal(checkQuota(run,{...low,resume:'yes'}).mode,'sequential');
+  assert.throws(()=>reserveWindow(run,3,1));
+  assert.equal(nextSequentialHD(run).index,3);
+  assert.equal(nextSequentialHD(run).status,'recover_original');
+  savePanel(f,3);assert.throws(()=>nextSequentialHD(run));
+  for (const i of [4,5,6]) {
+    assert.equal(checkQuota(run,usage(99,99)).mode,'sequential');
+    assert.equal(nextSequentialHD(run).index,i);savePanel(f,i);
+  }
+  assert.equal(checkQuota(run,normal).mode,'finish');
+  assert.equal(finishHD(run).status,'complete');
+});
+test('V4.3: sufficient quota resumes all unfinished images except an explicit single choice',()=>{
+  const {f}=quotaRun('1'), run=f.run;
+  json(path.join(run,'hd-paused.json'),{mode:'paused',single:true,reason:'limit',next:[]});
+  assert.deepEqual(checkQuota(run,{...usage(91,97),resume:'yes'}).next,[1,2,3,4,5,6]);
+  reserveWindow(run,1,1);
+  startWindow(run,1,1);
+  assert.deepEqual(checkQuota(run,usage(1,1)).next,[2,3,4,5,6]);
+  savePanel(f,1);
+  assert.equal(checkQuota(run,usage(100,1)).reason,'exhausted');
+  assert.deepEqual(checkQuota(run,{...usage(1,1),resume:'yes'}).next,[2,3,4,5,6]);
+  assert.equal(checkQuota(run,{event:'throttle'}).reason,'throttle');
+  assert.equal(checkQuota(run,{...usage(1,1),resume:'yes',single:'yes'}).mode,'sequential');
+  assert.equal(checkQuota(run,usage(1,1)).mode,'sequential');
+  assert.equal(nextSequentialHD(run).index,2);
+  failHD(run,2,1,{reason:'rate_limit_exceeded',definitive:true,host_evidence:'MOCK throttle'});
+  assert.equal(checkQuota(run,usage(1,1)).reason,'throttle');
+});
+test('V4.1: serial choice stays serial and quota failure blocks submissions',()=>{
+  const {f:{run}}=quotaRun('2');
+  assert.throws(()=>nextSequentialHD(run));
+  assert.equal(checkQuota(run,usage(5,2)).mode,'sequential');
+  assert.equal(nextSequentialHD(run).status,'submit_once');
+  failHD(run,1,1,{reason:'usage limit',definitive:true,host_evidence:'MOCK limit'});
+  assert.equal(checkQuota(run,usage(1,1)).mode,'paused');
+  assert.throws(()=>nextSequentialHD(run));
+  assert.equal(checkQuota(run,{...usage(1,1),resume:'yes'}).mode,'sequential');
+  assert.equal(nextSequentialHD(run).index,2);
+});
+
+test('V4.1: paused before submission, verified single handoff retains original receipt',()=>{
+  const {f:{run}}=quotaRun('1');
+  const cmd=(...args)=> {
+    const p=spawnSync(process.execPath,[path.join(root,'scripts/cli.mjs'),args[0],'--run',run,...args.slice(1)],{encoding:'utf8'});
+    assert.equal(p.status,0,p.stderr);
+    return JSON.parse(p.stdout);
+  };
+  assert.deepEqual(cmd('hd-quota','--five-used','5','--week-used','10').next,[1,2,3,4,5,6]);
+  reserveWindow(run,1,1);bindWindow(run,1,1,'mock','m1','create_thread');
+  cmd('hd-quota','--event','model');
+  assert.throws(()=>startWindow(run,1,1),/paused/);
+  assert.equal(windowStatus(run).panels[0].state,'deferred');
+  assert.equal(checkQuota(run,{...usage(1,2),resume:'yes'}).reason,'confirm_single');
+  assert.equal(checkQuota(run,{...usage(100,2),resume:'yes',single:'yes'}).mode,'paused');
+  assert.equal(checkQuota(run,{...usage(1,2),resume:'yes',single:'yes'}).mode,'sequential');
+  assert.throws(()=>startWindow(run,1,1),/sequential recovery/);
+  assert.equal(nextSequentialHD(run).index,1);
+  assert.equal(windowStatus(run).panels[0].thread.threadId,'m1');
 });

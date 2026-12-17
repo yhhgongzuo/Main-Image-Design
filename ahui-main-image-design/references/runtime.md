@@ -16,7 +16,7 @@ V3.9 CLI的init/style/preview/ready/compile/handoff/claim/hd-batch/hd-claim/comp
 
 `<skill>`是当前SKILL.md目录，`<workspace>`是当前任务工作区，所有路径落实为本地绝对路径。不要硬编码旧开发路径。执行 `node "<skill>/scripts/install.mjs" --check` 检查 Node 20+、Python 3.9+ 与 Pillow；解释器自动识别 python3/python/py -3，优先技能独立环境，强制 UTF-8。仅支持本版新run；旧版任务重新登记和确认，保留旧记录。
 
-对已有图的编辑由主请求收据给出区域数及版本。每个区域从 patch-start 领取独立 task_path，patch-save 原样记录局部回件，patch-compose 合成到工作目录，patch-finish 发布完整合成图。局部文件与回件不在聊天渲染，下面首次小样的 generatedImage 示例不用于局部修复。详见[内置局部编辑](product-repair.md)。旧版已领取任务继续按原有收据恢复。
+小样按[合集修改](composite-revisions.md)分流，整体重做每张母版一次，局部仅对指定裁片生图并贴回。小样、高清成品和独立图片的局部编辑由主请求收据给出区域数及版本。每个区域从 patch-start 领取独立 task_path，patch-save 原样记录局部回件，patch-compose 合成到工作目录，patch-finish 发布完整合成图。局部文件与回件不在聊天渲染，下面首次小样的 generatedImage 示例不用于局部修复。详见[内置局部编辑](product-repair.md)。旧版已领取任务继续按原有收据恢复。
 
 ## 登记
 
@@ -76,11 +76,11 @@ node "<skill>/scripts/cli.mjs" style --run "<run>"
 node "<skill>/scripts/cli.mjs" audit --run "<run>"
 ```
 
-style返回ID写入blueprint.global_style_lock_id；完成具体策划后audit，依据返回digest填写creative_review。脚本只检查格式和明显重复；宿主检查事实、当前语言文案、画面和买家问题。
+style 返回 ID 写入 blueprint.global_style_lock_id。新任务每格含 angle、distance、focus、pose、composition，主图和详情均必填，静止无人可填 pose=静物。整套先写齐 six-image-blueprint.json 与 detail-blueprint.json 再 audit。按返回 digest 填 creative_review，任一镜头或详情变化均重新审核。跨主图与详情检查姿势、机位、景别和新证据，见[商业视觉决策](commercial-art-direction.md)。
 
 国内V3.6策划：按[国内分支](domestic-design.md)主动创作完整营销文案与小字号卖点，在title/subtitle/extra_copy中列全，复用原确认表。composition汇总真实场景、信息分区及空间填充，typography汇总层级和必要文字位置；摄影默认写实，人物按情境／实际操作／结果展示分别判断依据。国内compile使用独立的简明执行稿，关键设计决定不能只放在不会直接发送的分析字段。亚马逊不新增这些要求。
 
-V3.9继续使用V3.6基础run格式，新任务另有intake_contract="3.9"与首轮coverage，不复用旧授权。国内transferable通常4–6条选定关键特征，编译完整传入；creative_summary写方向，visual_system补充执行规范。presentation/composition写主体、行为、图文关系及关键特征落点，typography含必要主次。首次合集传入完整identity_lock，四项逐图说明随版本进入高清。原有2400–3200字符只作精简重复表达的软参考，完整产品约束与全部文案优先，不能硬截断或为压字数丢字段。
+V3.9继续使用V3.6基础run格式，新任务另有intake_contract="3.9"与首轮coverage，不复用旧授权。国内transferable通常4–6条选定关键特征，编译完整传入；creative_summary写方向，visual_system补充执行规范。presentation/composition写主体、行为、图文关系及关键特征落点，typography含必要主次。首次合集传入完整identity_lock，首次高清只传当前确认裁片、准确文案与仍适用的修复说明。原有2400–3200字符只作精简重复表达的软参考，完整产品约束与全部文案优先，不能硬截断或为压字数丢字段。
 
 ## 中途上传风格图或切换语言
 

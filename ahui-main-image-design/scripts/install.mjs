@@ -93,7 +93,7 @@ try {
     const check = spawnSync(process.execPath,[path.join(target,'scripts/install.mjs'),'--check','--host',host], {encoding:'utf8',timeout:60000,windowsHide:true});
     need(check.status === 0, check.stderr);
     const result = JSON.parse(check.stdout);
-    const advice = host === 'codex' ? '建议选择 GPT-6.1 Sol，把思考模式设为高。' : '建议开启本平台的高思考或深度思考模式（如有）。';
+    const advice = host === 'codex' ? '策划推荐 GPT-6.2 Sol 高思考。多窗口高清使用 GPT-6.2 Sol 轻度思考，5 小时剩余 ≥5% 且周剩余 ≥2% 时一次并发提交全部待制作图片，遵守平台明确的并发上限。任一项低于阈值且均未耗尽时，只在当前窗口逐张生成，不开新窗口、不并发。' : '建议开启本平台的高思考或深度思考模式（如有）。';
     console.log(JSON.stringify({ status: 'installed', target, backup, version: manifest.version,
       local_runtime_ready: result.local_runtime_ready, image_generation_checked: false,
       message: `阿辉的电商设计已安装${result.local_runtime_ready ? '好' : '，还需要补齐 Python/Pillow'}！${advice}新开一个聊天，上传同一款产品的多张不同角度照片，再说“用阿辉的电商设计”。一开始只传产品图就行，我会带你补资料、选风格、确认文案，再制作图片。`,

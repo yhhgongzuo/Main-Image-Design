@@ -35,10 +35,10 @@ export function checkCopyRegions(before, after, regions) {
   need(added.every(line => visible.includes(line)), 'Include each new marketing copy line verbatim in its region.');
 }
 
-export function patchPlan(run, {base, regions, capability, index, guidance, original, request, standaloneRefs}) {
+export function patchPlan(run, {base, regions, capability, index, guidance, original, request, standaloneRefs, boxes}) {
   need(Array.isArray(regions) && regions.length, 'Locate the requested edit on the clean image and supply regions.');
   const external = standaloneRefs !== undefined;
-  const composite = !index && !external;
+  const composite = !index && !external && !boxes;
   const folder = fs.mkdtempSync(path.join(run, 'local-edit-'));
   const market = external ? null : read(path.join(run, 'inputs.json'));
   const product = external ? null : read(path.join(run, 'product-understanding.json'));
@@ -67,6 +67,7 @@ export function patchPlan(run, {base, regions, capability, index, guidance, orig
     const coords = region.polygon.map(p => p.join(',')).join(' ');
     const args = ['prepare', '--scene', base, '--job', job, '--polygon', coords, '--square', '--turn', String(region.turn ?? 0)];
     if (composite) args.push('--panel', String(panel));
+    if (boxes) args.push('--panel-box', ...boxes[panel-1].map(String));
     if (region.context_box) args.push('--context-box', ...region.context_box.map(String));
     if (region.include_scene_context) args.push('--scene-context');
     python(args);
@@ -112,7 +113,7 @@ export function patchContext(run, args) {
   else if (!args.revision && !args['detail-revision'] && !args.index && !args.attempt) key = 'standalone';
   else throw Error('Identify a composite revision or an HD index and attempt.');
   const claim = read(path.join(run, key + '-claim.json'));
-  need(claim.local_edit, 'This claim uses its original legacy workflow.');
+  need(claim.local_edit, '只有局部修复任务可领取选区，整版任务按原收据一次生成');
   return claim;
 }
 

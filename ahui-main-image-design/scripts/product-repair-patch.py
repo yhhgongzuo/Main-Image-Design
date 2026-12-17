@@ -77,6 +77,11 @@ def prepare(args):
         width, height = width // 2, height // 3
         x0 = (args.panel - 1) % 2 * width
         y0 = (args.panel - 1) // 2 * height
+    elif args.panel_box:
+        x0, y0, right, bottom = args.panel_box
+        if not (0 <= x0 < right <= width and 0 <= y0 < bottom <= height):
+            raise ValueError("Invalid detail panel bounds.")
+        width, height = right - x0, bottom - y0
     points = [(x - x0, y - y0) for x, y in args.polygon]
     context = crop_box((width, height), points)
     if args.context_box is not None:
@@ -235,6 +240,7 @@ def main():
                       help="Clockwise quarter-turn to make existing print easier to read.")
     prep.add_argument("--job", type=Path, required=True)
     prep.add_argument("--panel", type=int, choices=range(1, 7))
+    prep.add_argument("--panel-box", nargs=4, type=int)
     prep.add_argument("--square", action="store_true")
     check = commands.add_parser("check-regions")
     check.add_argument("--spec", type=Path, required=True)

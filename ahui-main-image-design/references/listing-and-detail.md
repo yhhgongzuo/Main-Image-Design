@@ -40,6 +40,10 @@ node "<skill>/scripts/cli.mjs" platform-plan --run RUN
     "new_answer":"本屏提供什么新增判断信息",
     "compared_listing":[2,3],
     "listing_overlap":"哪些信息买家已经从这些主图看过",
+    "angle":"有依据的方向",
+    "distance":"景别",
+    "focus":"视觉焦点",
+    "pose":"人物姿态和动作，或静物状态",
     "visual_evidence":"哪张商品图、哪个视角或何种对照带来新证据",
     "transition":"承接上一段什么、如何引出下一段",
     "composition":"画面如何用前景、标注或有证据的操作来证明",
@@ -57,7 +61,7 @@ node "<skill>/scripts/cli.mjs" platform-plan --run RUN
 
 panels 按 detail 的设计屏数填全。国内和 Amazon A+ 默认把已确认文案直接排进图内。A+ 图内文字用简短标题、少量大字号标注和产品画面讲解，整套按手机宽度核对可读性。editor_copy 是实际后台字段数组。所选模块需要 Alt text 时登记画面描述。用户明确要求后台营销文字时，在蓝图顶层设 editor_marketing_copy:true，按所选模块填写字段，如 {"label":"Headline","value":"已确认文字"}。普通 A+ 合并模块的后台字段只登记在两屏中的前一屏，Alt text 描述合并后的图。多素材模块可按需在各图位登记 Alt text。所有成稿字段用指定发布语言，copy_zh 解释外文文案。fact_ids 绑定商品事实，source_ids 绑定所需真实图。按工具真实上限安排附件。
 
-国内详情和 Amazon A+ 六屏预设使用 panels。同一主题可在相邻项重复 topics，逐屏写 title、subtitle、extra_copy 与各自的新增答案、证据和过渡。详见[国内详情逐屏文案与版面](domestic-design.md#国内详情逐屏文案与版面)。跨境连续页可使用 sections 把章节与上传切片分开，按手机顺序用 slots 覆盖全部位。独立模块使用 panels。正常执行 audit 和 preview。展示返回文件里的两份完整表格、上传规格和状态。确认风格只进入策划，用户单独回复「确认生成」才 approve，两份方案一起绑定。同一确认前可批量调整。更换语言或改变选定模板须重列两份文案。已有样稿后需要整体重做时，从新的整套 run 起步并取得新确认。通常的点名局部文字修改按局部流程处理。
+国内详情和 Amazon A+ 六屏预设使用 panels。同一主题可在相邻项重复 topics，逐屏写 title、subtitle、extra_copy 与各自的新增答案、证据和过渡。详见[国内详情逐屏文案与版面](domestic-design.md#国内详情逐屏文案与版面)。跨境连续页可使用 sections 把章节与上传切片分开，按手机顺序用 slots 覆盖全部位。独立模块使用 panels。正常执行 audit 和 preview。展示返回文件里的两份完整表格、上传规格和状态。确认风格只进入策划，用户单独回复「确认生成」才 approve，两份方案一起绑定。同一确认前可批量调整。更换语言或改变选定模板须重列两份文案。已有样稿后在原 run 按用户要求选择整版重做或局部修复。换商品重新策划。
 
 ## 跨主图策划与阅读顺序
 
@@ -96,13 +100,13 @@ node "<skill>/scripts/cli.mjs" detail-save --run RUN --image FILE --layout LAYOU
 
 保存的 detail_image_path 是 AI 整张母版，保留原画面比例和位置。连续页附 detail_reading_image_path。按列阅读的母版按顺序整列拼接并等比对齐宽度，保留列内连续画面。普通 A+ 从同一原板取合并两屏的中部安全区，额外生成 `detail_module_preview_path` 供用户预先核对合并实际布局。整张 AI 母版原样保存。长览和合并模块小样仅对已确认图位取样、等比缩放和拼接。格数错误或切线破坏主体时保留回件、说明原因，按需要重新策划并确认整版；不以分栏散件拼出替代稿。已登记的旧任务沿用各自原始母版与裁切记录。
 
-两张小样齐备后运行 hd-preview。依次嵌入 image_path 主图、detail_reading_image_path 阅读长览（如有）、detail_image_path 详情母版和 detail_module_preview_path 普通 A+ 合并稿（如有），再展示完整数字选项。用户点名改主图走现有 composite-revise。点名详情修改，用 detail-revise --run RUN --request REQUEST --capability CAP。请求有真实 user_request、指向详情合集已有位置的 regions，按列连读母版的 regions 按阅读编号填写 panel，并用该屏在母版上的绝对像素圈选。需改文字时提供 changed_panels 数组，index 按手机编号；保证整套事实和语义一致。生成时按通用 patch-start、patch-save、patch-finish，用 --detail-revision N 识别本次修订。改好展示新的有效小样再用 hd-preview 刷新确认。若修订明确失败，用 detail-fail --revision N --failure FAILURE 记录，并向用户展示上一个有效版本后确认。切忌用过期数字回复启动高清。涉及共同风格的改动要同步两张的受影响部分。
+两张小样齐备后运行 hd-preview。依次嵌入 image_path 主图、detail_reading_image_path 阅读长览（如有）、detail_image_path 详情母版和 detail_module_preview_path 普通 A+ 合并稿（如有），再展示完整数字选项。修改先读[合集修改](composite-revisions.md)。点名、圈选、改文字等按[局部修复](product-repair.md)裁片生成再贴回，主图使用 --revision R，详情使用 --detail-revision R。仅整体重做或整体换风格按每张母版一次生图，两者都改时先主图再详情，禁止逐张生成拼合集。详情整版重做后 detail-save --revision R，复核新切线。受影响的母版保存后再 hd-preview，等待新的数字选择。
 
 ## 一次选高清方式并自动导出
 
-在用户单独回复 1 或 2 后，依次使用 hd-approve、hd-split、hd-batch。选 1 时主图和详情按实际图数同轮开窗。宿主有并发上限时使用 hd-window-status 给出的 next 顺序交错派发。选 2 在原聊天用 hd-sequential-next。内部编号 01–06 为主图，07 起为详情。交付时主图与详情各自从 01 起。
+在用户单独回复 1 或 2 后，依次使用 hd-approve、hd-split、hd-batch。按[额度与续做](hd-production.md)在每次派发前实查并运行 hd-quota。选 1 且5 小时剩余 ≥5% 且周剩余 ≥2% 时把主图与详情的全部待制作编号一次并发开窗，宿主明确限制并发时按 hd-window-status 返回的可用名额派发。任一项低于阈值且均未耗尽时，只在当前窗口逐张生成，不开新窗口、不并发。触发保护、选 2 或明确改逐张后在原聊天用 hd-sequential-next。内部编号 01–06 为主图，07 起为详情。交付时主图与详情各自从 01 起。
 
-详情逐屏以确认裁片和本屏所需的同款商品原图调用生图工具一次。提示词写入该屏文案、产品身份、实际画幅差和上下屏过渡。需要补画幅时在高清生成中自然延续背景。详情导出按[高清制作的画幅记录](hd-production.md#详情画幅与导出)处理。
+详情逐屏只附已确认的对应裁片，一次增强已有细节。保留准确文案、原图位置、比例和衔接，仅在必要时延续背景。见[高清制作的画幅记录](hd-production.md#详情画幅与导出)。
 
 hd-finish 输出 AI 高清原件和平台规格图。连续页等各屏导出齐备后按阅读顺序拼成 PNG，局部修订后重新拼接。普通 A+ 另按 `upload_modules` 交付五张模块图及映射；两屏没有已确认的安全裁区时，先保留其独立设计图，报告合并模块待处理。平台规格图按图位等比适配，主图白底素材的空白画布用白色。默认 JPEG 按平台文件上限选择质量。单项画幅、文件或体积有问题时先交其他成品及可用原件，明确列出所缺图位。未核实的规则标记为待核平台规格。按编号逐张嵌入并给成品目录，成图由用户审图。
 

@@ -2,14 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { read, need, hash } from './workflow.mjs';
-import { windowTasks, writeHDOnce } from './hd-workflow.mjs';
+import { windowTasks, writeHDOnce, hdGate, setHDGate, permitted } from './hd-workflow.mjs';
 
 const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));
 const marker = (run, job, suffix) => path.join(run, `hd-${job.index}-${job.attempt}-${suffix}.json`);
 const optional = file => fs.existsSync(file) ? read(file) : null;
 
-export function windowStatus(run) {
-  const { jobs, limit } = windowTasks(run);
+function schedule(run) {
+  const { jobs, limit, dispatch } = windowTasks(run, undefined, undefined, null);
   const panels = jobs.map(job => {
     const { index } = job;
     const result = optional(marker(run, job, 'result'));
@@ -22,6 +22,7 @@ export function windowStatus(run) {
     let state = 'ready';
     if (dispatch) state = 'locate_thread';
     if (thread) state = 'waiting';
+    if (optional(marker(run, job, 'deferred'))) state = 'deferred';
     if (started) state = 'running';
     if (failure) state = failure.definitive ? 'failed' : 'unknown';
     if (result) state = ['first_result','detail_scale'].includes(job.delivery_mode) ? 'saved' : review?.verdict || 'needs_review';
@@ -44,13 +45,54 @@ export function windowStatus(run) {
     next.push((first.shift() || second.shift()).index);
     preferDetail = !preferDetail;
   }
-  return { window_slots, next, panels };
+  return { window_slots, next, panels, dispatch, active };
+}
+
+export function quotaLevel(args) {
+  const values = ['five-used','week-used'].map(k => String(args[k] ?? '').trim());
+  const [five, week] = values.map(v => v && Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= 100 ? 100 - Number(v) : null);
+  if (args.event === 'limit' || args.event === 'throttle') return args.event;
+  if (five === 0 || week === 0) return 'exhausted';
+  if (five == null || week == null) return 'unknown';
+  return five < 5 || week < 2 ? 'low' : 'normal';
+}
+
+export function checkQuota(run, args) {
+  const gate = hdGate(run);
+  const level = quotaLevel(args);
+  // V4.1.0 single also marked automatic fallback. Only explicit overrides persist.
+  const single = gate.manual_single === true || args.single === 'yes';
+  const pause = reason => setHDGate(run, {mode:'paused', reason, single, manual_single:single, next:[]});
+  if (['limit','throttle','model','stop'].includes(args.event)) return pause(args.event);
+  need(!args.event, 'Invalid quota event');
+  if (gate.mode === 'paused' && args.resume !== 'yes') return gate;
+  const { dispatch, active, panels, next } = schedule(run);
+  const ready = panels.filter(p => ['ready','deferred'].includes(p.state));
+  if (gate.mode === 'paused' && args.resume === 'yes') fs.rmSync(path.join(run,'hd-paused.json'),{force:true});
+  if (!ready.length && !active) return setHDGate(run, {mode:'finish', next:[]});
+  if (level === 'exhausted') return pause(level);
+  if (level === 'unknown' && dispatch === 'windows' && !single) return pause(level);
+  const serial = dispatch === 'sequential' || single || level === 'low';
+  if (!serial && ready.some(p => p.state === 'deferred')) return pause('confirm_single');
+  const mode = serial ? 'sequential' : 'windows';
+  const draining = active && (serial || panels.some(p => p.started?.dispatch === 'sequential' && ['running','unknown'].includes(p.state)));
+  const indices = draining ? [] : serial ? [ready[0].index] : next;
+  setHDGate(run, {mode:indices.length ? mode : 'wait', reason:level,
+    single:serial, manual_single:single, next:indices, expires:Date.now()+120000});
+  return hdGate(run);
+}
+
+export function windowStatus(run) {
+  const { panels, next, dispatch } = schedule(run);
+  const gate = hdGate(run);
+  const allowed = dispatch === 'windows' ? next.filter(i => permitted(gate, 'windows', i)) : [];
+  return { window_slots:allowed.length, next:allowed, panels, mode:gate.mode, reason:gate.reason };
 }
 
 export function reserveWindow(run, index, attempt) {
-  const { window_slots, panels } = windowStatus(run);
+  const { next, panels } = windowStatus(run);
   const panel = panels.find(p => p.index === index && p.attempt === attempt);
-  need(panel?.state === 'ready' && window_slots > 0, 'Panel already dispatched, unavailable, or window limit reached');
+  need(panel?.state === 'ready' && next.includes(index), 'Panel already dispatched, unavailable, or window limit reached');
   const [job] = windowTasks(run, index, attempt).jobs;
   const label = job.panel_label || '商品图';
   const displayTitle = `高清子任务 ${String(index).padStart(2, '0')}｜${label}`;
@@ -68,18 +110,16 @@ export function reserveWindow(run, index, attempt) {
   const prompt = [
     `你负责第 ${index} 张高清图，第 ${attempt} 次任务。只执行这份已领取的任务：${panel.task_path}`,
     `原 run 绝对路径：${run}。CLI 绝对路径：${cli}。所有数据写回此 run。`,
-    '读取单项 JSON，按原路径使用附件。缺少材料或工具时在本聊天报告具体阻碍。',
-    `执行前用 node "${cli}" hd-worker-start ${taskArgs}，检查任务版本及参考图。已有开工记录时恢复本窗口的原任务。`,
+    '只读本编号任务，使用 read-task.mjs 提取完整参数，按工具要求查看必要附件。不加载整套方案、不改文案或提示词、不复审、不自动重试。缺材料或工具时报具体阻碍。',
+    '工具限流用 --event throttle，明确用量限制立即执行同一 CLI 的 hd-quota --run "' + run + '" --event limit，报告真实状态。已提交但结果未知时禁止再次生图。',
+    `执行前用 node "${cli}" hd-worker-start ${taskArgs}，只在本次开工成功后生成。暂停、低额度保护或已移交时立即停止。已有开工记录只查原调用。`,
     ...execution,
-    ...(job.generated_detail ? [
-      '先保留原回件。比例与目标不一致时，只在能确认裁掉的区域属于预留背景时，记录实际原图裁区 [左,上,右,下] 到 JSON 文件，hd-save 加 --export-crop 文件路径。不要用拉伸、镜像或填色补边。无安全裁区时直接保存原件并报告画幅待处理。'
-    ] : []),
-    ...(job.basic_band_target ? ['本屏还用于普通 A+ 共用模块。目视确认包含全部关键内容的约 970:300 横向裁区，在 --export-crop 的 JSON 对象里填 basic_band；若另需整屏裁区，同时填 panel。无法确认时先保留原件。'] : []),
+    ...(job.generated_detail ? ['直接保存原件。详情安全裁区和普通 A+ 模块由主窗口按需处理。'] : []),
     ['first_result','detail_scale'].includes(job.delivery_mode)
       ? '保留首个成功回件原件与实际尺寸。整套任务由主对话导出平台用图。最终回复编号、路径和尺寸，或实际失败原因。用户负责审图。'
       : '在本聊天最终回复编号、尝试号和实际保存路径或具体状态。主对话负责旧任务的交付。'
   ].join('\n');
-  const reservation = { title, display_title: displayTitle, reserved_at: new Date().toISOString() };
+  const reservation = { model:'gpt-6.2-sol', thinking:'low', title, display_title: displayTitle, reserved_at: new Date().toISOString() };
   writeHDOnce(marker(run, panel, 'dispatch'), { ...reservation, prompt });
   return { ...reservation, prompt };
 }
@@ -105,10 +145,27 @@ export function bindWindow(run, index, attempt, hostId, threadId, origin) {
   return thread;
 }
 
+const stopBeforeSubmission = gate => gate.mode === 'paused' || gate.reason === 'low';
+
+// Only a proven pre-submission stop can be transferred; retain the original thread receipt.
+export function deferWindow(run, index, attempt, evidence) {
+  const [job] = windowTasks(run, index, attempt).jobs;
+  need(stopBeforeSubmission(hdGate(run)) && evidence?.trim() && optional(marker(run,job,'dispatch')), 'Stopped reservation and evidence required');
+  need(!['started','result','failure'].some(key => optional(marker(run,job,key))), 'Recover original submission');
+  const record = { evidence, index, attempt };
+  writeHDOnce(marker(run,job,'deferred'),record);
+  return record;
+}
+
 export function startWindow(run, index, attempt) {
   const [job] = windowTasks(run, index, attempt).jobs;
   need(optional(marker(run, job, 'dispatch')), 'Expected a reserved HD panel task');
   need(!optional(marker(run, job, 'result')) && !optional(marker(run, job, 'failure')), 'Recover the existing result or failure');
+  need(!optional(marker(run, job, 'deferred')), 'Reserved for sequential recovery');
+  if (stopBeforeSubmission(hdGate(run)) && !optional(marker(run, job, 'started'))) {
+    deferWindow(run,index,attempt,'Worker stopped before submission');
+    throw Error('HD paused; do not submit');
+  }
   need(job.tool_arguments.referenced_image_paths.every((p, i) => hash(fs.readFileSync(p)) === job.reference_hashes[i]), 'Claimed reference changed');
   const started = { started_at: new Date().toISOString() };
   writeHDOnce(marker(run, job, 'started'), started);

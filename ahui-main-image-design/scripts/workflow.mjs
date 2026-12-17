@@ -103,7 +103,7 @@ export function inspectInputs(input, workspace = process.cwd()) {
     products: input.product_images.map((_, i) => save(i, 'product')), styles, style: styles[0] || null,
     user_text: input.user_text || '', information_files: docs, ...profile, locale,
     intake_contract: '3.9', workflow_mode: input.workflow_mode || 'plan', generation_request: input.generation_request || null,
-    main_product_id: input.main_product_id || null, deliverable: 'suite', detail_contract: '3.26', ...scope };
+    main_product_id: input.main_product_id || null, deliverable: 'suite', detail_contract: '3.26', visual_contract: '4.2', ...scope };
   write(runFile(run, 'inputs.json'), m);
   write(runFile(run, 'interaction.json'), initialInteraction(m));
   return { run_dir: run, status: 'awaiting_codex_visual_analysis', products: m.products, styles: m.styles, style: m.style, information_files: docs };
@@ -254,7 +254,7 @@ export function validateKnowledgeBasis(basis) {
   text(basis.application, 'product-specific knowledge application');
 }
 
-export function validateBlueprint(b, p, lock, m) {
+export function validateBlueprint(b, p, lock, m, detailShots) {
   need(b.status === 'reviewed' && b.global_style_lock_id === lock.id, 'Blueprint must inherit current style lock');
   need(Array.isArray(b.panels) && b.panels.length === 6, 'Exactly six logical panels required');
   validateKnowledgeBasis(b.knowledge_basis);
@@ -274,7 +274,7 @@ export function validateBlueprint(b, p, lock, m) {
     need(!(panel.title || panel.subtitle || panel.extra_copy.length) || panel.fact_ids.length, 'Visible copy needs fact support (including conservative generic facts)');
     need(!panel.style_override, 'Panel may not override global style');
   }
-  validateCreative(b, p, lock, need);
+  validateCreative(b, p, lock, need, detailShots);
   need(new Set(b.panels.map(p => p.buyer_question)).size === 6, 'Six distinct buyer questions required');
   validatePlatformRules(m, b);
   normalizeLocale(m.locale);
@@ -316,7 +316,14 @@ export function reviewCreativePlan(run) {
   const lock = recordStyleDecision(run);
   const b = read(runFile(run, 'six-image-blueprint.json'));
   need(Array.isArray(b.panels) && b.panels.length === 6, 'Exactly six logical panels required');
-  return auditCreative(b, p, lock);
+  return auditCreative(b, p, lock, shotPlan(run, m));
+}
+
+function shotPlan(run, market) {
+  if (!market.visual_contract) return undefined;
+  if (market.deliverable !== 'suite') return [];
+  const detail = read(runFile(run, 'detail-blueprint.json'));
+  return detail.sections || detail.panels;
 }
 
 function designSnapshot(run, limits = {}) {
@@ -328,7 +335,7 @@ function designSnapshot(run, limits = {}) {
   const interaction = validateInteraction(m, read(runFile(run, 'interaction.json')), s);
   validateProduct(p, m);
   if (isDomestic(m)) validateDomesticStyle(s);
-  const lock = styleLock(s); validateBlueprint(b, p, lock, m);
+  const lock = styleLock(s); validateBlueprint(b, p, lock, m, shotPlan(run, m));
   const prepared = fs.existsSync(runFile(run, 'prepared-references.json')) ? read(runFile(run, 'prepared-references.json')) : m.products;
   const selection = selectReferences(p, { ...m, products: prepared }, limits, b.panels.flatMap(x => [...x.angle_evidence.source_ids, ...x.source_ids]));
   for (const panel of b.panels) need(panel.angle_evidence.source_ids.every(id => selection.selected.some(x => x.id === id)), `Panel ${panel.index} angle evidence not selected; adjust references or replan before approval`);
@@ -358,7 +365,7 @@ function invalidateChangedDesign(run) {
 
 export function presentDesign(run, limits = {}) {
   invalidateChangedDesign(run);
-  need(!fs.existsSync(runFile(run, 'generation-claim.json')), 'Generation already claimed; use a new run for a requested remake');
+  need(!fs.existsSync(runFile(run, 'generation-claim.json')), 'Generation already claimed; use composite-revise or detail-revise for sample changes');
   const snap = designSnapshot(run, limits), file = runFile(run, 'design-approval.json');
   const old = fs.existsSync(file) ? read(file) : null;
   const same = old?.run_id === snap.m.run_id && old.digest === snap.digest;
@@ -437,7 +444,7 @@ export function compilePlan(run, limits = {}) {
   const interaction = validateInteraction(m, read(runFile(run, 'interaction.json')), s);
   validateProduct(p, m);
   if (isDomestic(m)) validateDomesticStyle(s);
-  const lock = styleLock(s); validateBlueprint(b, p, lock, m);
+  const lock = styleLock(s); validateBlueprint(b, p, lock, m, shotPlan(run, m));
   const prepared = fs.existsSync(runFile(run, 'prepared-references.json')) ? read(runFile(run, 'prepared-references.json')) : m.products;
   need(prepared.length === m.products.length, 'Prepared reference membership mismatch');
   for (const asset of prepared) {
